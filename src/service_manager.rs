@@ -498,12 +498,10 @@ fn render_windows_task(definition: &ServiceDefinition) -> String {
             // Give the network and database services a moment to come up before
             // the application opens its connection pool after a cold boot.
             "    <BootTrigger>\n      <Enabled>true</Enabled>\n      <Delay>PT30S</Delay>\n    </BootTrigger>".to_string(),
-            // A boot-triggered task runs before an interactive logon.  Explicitly
-            // selecting ServiceAccount is required for the SYSTEM principal;
-            // leaving LogonType out makes Task Scheduler treat it as an
-            // interactive task on some Windows versions, so the task is present
-            // but never starts after a reboot.
-            "      <UserId>S-1-5-18</UserId>\n      <LogonType>ServiceAccount</LogonType>\n      <RunLevel>HighestAvailable</RunLevel>"
+            // `/RU SYSTEM` on schtasks selects the built-in service account.
+            // Keep the XML portable: some Windows Task Scheduler versions
+            // reject the ServiceAccount LogonType value when importing XML.
+            "      <UserId>S-1-5-18</UserId>\n      <RunLevel>HighestAvailable</RunLevel>"
                 .to_string(),
         )
     };
@@ -1185,7 +1183,7 @@ mod tests {
         assert!(task.contains("<BootTrigger>"));
         assert!(task.contains("<Delay>PT30S</Delay>"));
         assert!(task.contains("<UserId>S-1-5-18</UserId>"));
-        assert!(task.contains("<LogonType>ServiceAccount</LogonType>"));
+        assert!(!task.contains("<LogonType>ServiceAccount</LogonType>"));
         assert!(task.contains("<RestartOnFailure>"));
         assert!(task.contains("<Command>/opt/GPT Images/gpt_images-cli</Command>"));
         assert!(task.contains("<Arguments>-e production start --no-banner --port 5150</Arguments>"));
