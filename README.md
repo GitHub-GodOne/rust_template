@@ -166,6 +166,10 @@ HTTP 服务响应，不能证明数据库查询正常。
 .\gpt_images-cli.exe service uninstall
 ```
 
+系统级 Windows 任务必须在“以管理员身份运行”的 PowerShell 或 CMD 中安装，且不要传
+`--run-as`；系统任务会以内置 `SYSTEM` 账户在开机时启动。`--run-as` 仅适用于 Linux/macOS
+的系统服务。若不需要管理员权限，可使用 `--user` 安装为当前用户登录时启动的任务。
+
 增加 `--user` 后会改为当前用户登录时启动，不需要系统级开机任务。
 
 所有平台都支持以下安装参数：

@@ -185,6 +185,12 @@ fn execute(command: ServiceCommand) -> Result<()> {
 
 fn resolve_definition(arguments: InstallArgs) -> Result<ServiceDefinition> {
     validate_target(&arguments.target)?;
+    #[cfg(target_os = "windows")]
+    if !arguments.target.user && arguments.run_as.is_some() {
+        return Err(message(
+            "Windows system startup tasks run as SYSTEM and do not support --run-as; omit --run-as for boot startup, or use --user for login startup",
+        ));
+    }
     if arguments.port == Some(0) {
         return Err(message("service port must be between 1 and 65535"));
     }
@@ -967,6 +973,12 @@ mod platform {
             .arg("/XML")
             .arg(&task_file)
             .arg("/F");
+        if !definition.user_scope {
+            // Keep the XML principal and explicitly tell schtasks that this
+            // is the built-in SYSTEM account. Without /RU, some Windows
+            // versions reject LogonType=ServiceAccount while importing XML.
+            create.args(["/RU", "SYSTEM"]);
+        }
         let result = run_command(&mut create, "install Windows startup task");
         let _ = fs::remove_file(&task_file);
         result.map_err(|error| {
