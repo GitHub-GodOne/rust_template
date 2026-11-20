@@ -2126,6 +2126,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "hyper 1.9.0",
+ "hyper-rustls",
  "hyper-util",
  "include_dir",
  "insta",

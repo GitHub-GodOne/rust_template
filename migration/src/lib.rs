@@ -58,6 +58,8 @@ mod m20261106_000049_startup_commands;
 mod m20261107_000050_security_ip_blocklist;
 mod m20261107_000051_rathole_profiles;
 mod m20261107_000052_rathole_permissions;
+mod m20261117_000053_domain_mapping_upstream_scheme;
+mod m20261118_000054_public_remote_audio;
 
 pub struct Migrator;
 
@@ -118,6 +120,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261107_000050_security_ip_blocklist::Migration),
             Box::new(m20261107_000051_rathole_profiles::Migration),
             Box::new(m20261107_000052_rathole_permissions::Migration),
+            Box::new(m20261117_000053_domain_mapping_upstream_scheme::Migration),
+            Box::new(m20261118_000054_public_remote_audio::Migration),
             // inject-above (do not remove this comment)
         ]
     }

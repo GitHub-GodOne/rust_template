@@ -2,6 +2,7 @@ import { type ApiResponse, unwrap } from "../auth";
 import { apiClient } from "../client";
 
 export type MappingMode = "direct" | "tunnel";
+export type UpstreamScheme = "http" | "https";
 export type IpMode = "off" | "auto" | "manual";
 export type CertificateStatus = "pending" | "issuing" | "active" | "failed";
 export type MappingStatus = "active" | "pending" | "error" | "disabled";
@@ -29,6 +30,7 @@ export type DomainMappingRecord = {
   name: string;
   domain: string;
   mode: MappingMode;
+  upstream_scheme: UpstreamScheme;
   upstream_host: string;
   upstream_port: number;
   public_port: number;
@@ -54,6 +56,7 @@ export type SaveDomainMappingParams = {
   name?: string;
   domain: string;
   mode: MappingMode;
+  upstream_scheme?: UpstreamScheme;
   upstream_host?: string;
   upstream_port: number;
   public_port?: number;

@@ -680,5 +680,12 @@
   "请填写用户名": "Enter the user name",
   "连接名称不能为空，且不超过 100 个字符": "Connection name is required and must be at most 100 characters",
   "连接数据库失败：{0}": "Could not connect to the database: {0}",
-  "请填写 0 到 100000 之间的整数，0 表示不限制": "Enter a whole number from 0 to 100000; 0 means no limit"
+  "请填写 0 到 100000 之间的整数，0 表示不限制": "Enter a whole number from 0 to 100000; 0 means no limit",
+  "公开收听页面不存在或尚未开放": "The public listening page does not exist or is not enabled",
+  "默认音质无效": "The default audio quality is invalid",
+  "最多添加 20 个外部电台": "You can add up to 20 external stations",
+  "不能添加重复的电台链接": "Duplicate station links are not allowed",
+  "请输入完整的 HTTP 或 HTTPS 公开收听链接，例如 https://example.com/radio/my-radio": "Enter a full HTTP or HTTPS public listening URL, such as https://example.com/radio/my-radio",
+  "访问密码不能超过 128 个字符": "The access password cannot exceed 128 characters",
+  "公开地址标识需为 2–64 位，只能包含字母、数字、短横线和下划线，并以字母或数字开头": "The public URL identifier must be 2–64 characters, use only letters, numbers, hyphens, and underscores, and start with a letter or number"
 }

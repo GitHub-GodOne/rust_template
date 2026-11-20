@@ -52,6 +52,8 @@ pub struct DomainMappingRecord {
     pub domain: String,
     /// `direct` (built-in HTTPS) or `tunnel` (Cloudflare Tunnel).
     pub mode: String,
+    /// `http` or `https`.
+    pub upstream_scheme: String,
     pub upstream_host: String,
     pub upstream_port: i32,
     pub public_port: i32,
@@ -104,6 +106,8 @@ pub struct SaveDomainMappingParams {
     pub name: Option<String>,
     pub domain: String,
     pub mode: String,
+    /// Upstream protocol: `http` (default) or `https`.
+    pub upstream_scheme: Option<String>,
     pub upstream_host: Option<String>,
     pub upstream_port: i32,
     /// HTTPS port for direct mode (default 443); tunnels always use 443.
@@ -173,6 +177,7 @@ fn mapping_record(
         name: mapping.name.clone(),
         domain: mapping.domain.clone(),
         mode: mapping.mode.clone(),
+        upstream_scheme: mapping.upstream_scheme.clone(),
         upstream_host: mapping.upstream_host.clone(),
         upstream_port: mapping.upstream_port,
         public_port: mapping.public_port,
@@ -602,6 +607,7 @@ struct ValidMapping {
     name: String,
     domain: String,
     mode: &'static str,
+    upstream_scheme: String,
     upstream_host: String,
     upstream_port: i32,
     public_port: i32,
@@ -622,10 +628,13 @@ fn validate_mapping(ctx: &AppContext, params: &SaveDomainMappingParams) -> ApiRe
             ))
         }
     };
+    let upstream_scheme =
+        certs::validate_upstream_scheme(params.upstream_scheme.as_deref().unwrap_or("http"))
+            .map_err(ApiError::bad_request)?;
     let upstream_host =
         certs::validate_upstream_host(params.upstream_host.as_deref().unwrap_or("127.0.0.1"))
             .map_err(ApiError::bad_request)?;
-    let upstream_port = certs::validate_port(params.upstream_port, "本地服务端口")
+    let upstream_port = certs::validate_port(params.upstream_port, "上游服务端口")
         .map_err(ApiError::bad_request)?;
     let (public_port, ipv4, ipv6) = if mode == MODE_TUNNEL {
         // Cloudflare's edge serves tunnels on 443; DNS is a proxied CNAME.
@@ -666,6 +675,7 @@ fn validate_mapping(ctx: &AppContext, params: &SaveDomainMappingParams) -> ApiRe
         name,
         domain,
         mode,
+        upstream_scheme,
         upstream_host,
         upstream_port: i32::from(upstream_port),
         public_port,
@@ -789,6 +799,7 @@ pub async fn create_mapping(
         name: Set(valid.name),
         domain: Set(valid.domain.clone()),
         mode: Set(valid.mode.to_string()),
+        upstream_scheme: Set(valid.upstream_scheme),
         upstream_host: Set(valid.upstream_host),
         upstream_port: Set(valid.upstream_port),
         public_port: Set(valid.public_port),
@@ -812,8 +823,9 @@ pub async fn create_mapping(
         &user,
         "create_mapping",
         format!(
-            "新增域名映射：{} → {}:{}",
+            "新增域名映射：{} → {}://{}:{}",
             certs::public_url(&mapping.domain, &mapping.mode, mapping.public_port),
+            mapping.upstream_scheme,
             mapping.upstream_host,
             mapping.upstream_port
         ),
@@ -873,6 +885,7 @@ pub async fn update_mapping(
     active.name = Set(valid.name);
     active.domain = Set(valid.domain.clone());
     active.mode = Set(valid.mode.to_string());
+    active.upstream_scheme = Set(valid.upstream_scheme);
     active.upstream_host = Set(valid.upstream_host);
     active.upstream_port = Set(valid.upstream_port);
     active.public_port = Set(valid.public_port);

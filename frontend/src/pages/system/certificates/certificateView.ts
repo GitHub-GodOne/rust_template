@@ -16,11 +16,16 @@ export function previewUrl(
   return `https://${host}:${publicPort}`;
 }
 
-/** Local target, bracketing IPv6 literals. */
-export function upstreamLabel(host?: string | null, port?: number | null) {
+/** Upstream target, bracketing IPv6 literals. */
+export function upstreamLabel(
+  scheme?: string | null,
+  host?: string | null,
+  port?: number | null,
+) {
+  const protocol = scheme === "https" ? "https" : "http";
   const value = (host ?? "").trim() || "127.0.0.1";
   const shown = value.includes(":") ? `[${value}]` : value;
-  return `http://${shown}:${port ?? ""}`;
+  return `${protocol}://${shown}:${port ?? ""}`;
 }
 
 /** Colour for the days left before a certificate expires. */

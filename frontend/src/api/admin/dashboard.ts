@@ -6,6 +6,12 @@ export type DashboardSystemStatus = {
   version: string;
   environment: string;
   uptime_seconds: number;
+  network_interfaces?: DashboardNetworkInterface[] | null;
+};
+
+export type DashboardNetworkInterface = {
+  name: string;
+  addresses: { ip: string; prefix: number }[];
 };
 
 export type DashboardUserStats = {

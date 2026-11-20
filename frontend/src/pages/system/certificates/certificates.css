@@ -59,6 +59,12 @@
 	gap: 0 14px;
 }
 
+.cert-upstream-grid {
+	display: grid;
+	grid-template-columns: 120px minmax(0, 1fr) 150px;
+	gap: 0 14px;
+}
+
 .cert-mode-group.ant-radio-group {
 	display: grid;
 	width: 100%;
@@ -206,6 +212,7 @@
 	}
 
 	.cert-form-grid,
+	.cert-upstream-grid,
 	.cert-mode-group.ant-radio-group {
 		grid-template-columns: minmax(0, 1fr);
 	}

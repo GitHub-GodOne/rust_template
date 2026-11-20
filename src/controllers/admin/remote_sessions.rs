@@ -103,13 +103,17 @@ pub async fn list(
         .filter(|kind| !kind.is_empty());
     let mut items = sessions_of(kind);
     if let Some(ids) = visible_user_ids(&ctx, &actor).await? {
-        items.retain(|item| ids.contains(&item.user_id));
+        items.retain(|item| item.user_id == 0 || ids.contains(&item.user_id));
     }
     if let Some(user_id) = params.user_id {
         items.retain(|item| item.user_id == user_id);
     }
 
-    let user_ids: Vec<i32> = items.iter().map(|item| item.user_id).collect();
+    let user_ids: Vec<i32> = items
+        .iter()
+        .map(|item| item.user_id)
+        .filter(|user_id| *user_id > 0)
+        .collect();
     let users: HashMap<i32, users::Model> = users::Entity::find()
         .filter(users::Column::Id.is_in(user_ids))
         .all(&ctx.db)
@@ -166,7 +170,11 @@ pub async fn close(
         .into_iter()
         .find(|session| session.id == id)
         .ok_or_else(session_not_found)?;
-    let user = assert_target_visible(&ctx, &actor, session.user_id).await?;
+    let user = if session.user_id > 0 {
+        Some(assert_target_visible(&ctx, &actor, session.user_id).await?)
+    } else {
+        None
+    };
     let mut closed = match kind.as_str() {
         "ssh" => ssh::close_remote_session(&id),
         "vnc" => vnc::close_remote_session(&id),
@@ -182,12 +190,14 @@ pub async fn close(
         &format!(
             "强制断开 {} 连接：{}（{}）",
             kind.to_uppercase(),
-            user.email,
+            user.as_ref().map_or("公开访客", |user| user.email.as_str()),
             closed.target_name
         ),
     )
     .await;
-    closed.user_name = Some(user.name);
-    closed.user_email = Some(user.email);
+    if let Some(user) = user {
+        closed.user_name = Some(user.name);
+        closed.user_email = Some(user.email);
+    }
     Ok(responses::ok(closed))
 }

@@ -1,0 +1,351 @@
+.public-radio-shell {
+	--radio-background: #f5f5f7;
+	--radio-panel: #fff;
+	--radio-text: #1d1d1f;
+	--radio-secondary: #59595f;
+	--radio-control: #ebebf0;
+	--radio-line: #74747e;
+	--radio-accent: #0067db;
+	--radio-foreground: #fff;
+	width: 100%;
+	height: 100%;
+	height: 100dvh;
+	overflow-y: auto;
+	background: var(--radio-background);
+	color: var(--radio-text);
+	color-scheme: light;
+	font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
+		sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+	.public-radio-shell {
+		--radio-background: #101012;
+		--radio-panel: #1c1c1e;
+		--radio-text: #f5f5f7;
+		--radio-secondary: #b1b1ba;
+		--radio-control: #323236;
+		--radio-line: #8e8e98;
+		--radio-accent: #77b5ff;
+		--radio-foreground: #111c2e;
+		color-scheme: dark;
+	}
+}
+
+.public-radio-content {
+	display: grid;
+	min-height: 100%;
+	place-items: center;
+	padding: max(20px, env(safe-area-inset-top))
+		max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom))
+		max(16px, env(safe-area-inset-left));
+}
+
+.public-radio-directory {
+	display: grid;
+	width: min(100%, 29rem);
+	min-width: 0;
+	gap: 12px;
+}
+
+.public-radio-station-picker {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: 10px;
+	color: var(--radio-secondary);
+	font-size: 0.875rem;
+}
+
+.public-radio-station-picker select {
+	flex: 1;
+	min-width: 0;
+	min-height: 44px;
+	padding: 6px 10px;
+	border: 1px solid var(--radio-line);
+	border-radius: 12px;
+	background: var(--radio-panel);
+	color: var(--radio-text);
+	font: inherit;
+	font-size: 1rem;
+}
+
+.public-radio-player {
+	display: grid;
+	width: min(100%, 29rem);
+	min-width: 0;
+	justify-items: center;
+	gap: 22px;
+	padding: clamp(20px, 7vw, 42px);
+	border-radius: 32px;
+	background: var(--radio-panel);
+	box-shadow: 0 16px 60px #17172c0c;
+	text-align: center;
+	overflow-wrap: anywhere;
+}
+
+.public-radio-art {
+	display: grid;
+	width: clamp(96px, 32vw, 152px);
+	aspect-ratio: 1;
+	place-items: center;
+	border-radius: 28%;
+	background: linear-gradient(150deg, #4174ea, #5348bc 65%, #373389);
+	color: white;
+}
+
+.public-radio-art svg {
+	width: 40%;
+}
+
+.public-radio-heading h1 {
+	margin: 0;
+	font-size: clamp(1.6rem, 6vw, 2.5rem);
+	font-weight: 700;
+	letter-spacing: -0.032em;
+	line-height: 1.14;
+	color: inherit;
+}
+
+.public-radio-heading p {
+	margin: 8px 0 0;
+	color: var(--radio-secondary);
+	line-height: 1.5;
+}
+
+.public-radio-transport {
+	display: grid;
+	width: 100%;
+	justify-items: center;
+	gap: 14px;
+}
+
+.public-radio-password {
+	display: grid;
+	width: 100%;
+	gap: 6px;
+	text-align: start;
+}
+
+.public-radio-password span,
+.public-radio-quality legend {
+	color: var(--radio-secondary);
+	font-size: 0.875rem;
+}
+
+.public-radio-password input {
+	box-sizing: border-box;
+	min-width: 0;
+	min-height: 46px;
+	padding: 8px 12px;
+	border: 1px solid var(--radio-line);
+	border-radius: 12px;
+	background: var(--radio-panel);
+	color: var(--radio-text);
+	font: inherit;
+	font-size: 1rem;
+}
+
+.public-radio-password input {
+	width: 100%;
+}
+
+.public-radio-shell button {
+	display: inline-grid;
+	min-width: 44px;
+	min-height: 44px;
+	place-items: center;
+	padding: 0;
+	border: 0;
+	border-radius: 999px;
+	background: var(--radio-control);
+	color: var(--radio-text);
+	font: inherit;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.public-radio-shell :focus-visible {
+	outline: 2px solid var(--radio-accent);
+	outline-offset: 3px;
+}
+
+.public-radio-shell .public-radio-play {
+	width: 76px;
+	height: 76px;
+	background: var(--radio-accent);
+	color: var(--radio-foreground);
+}
+
+.public-radio-play:active {
+	filter: brightness(0.88);
+}
+
+.public-radio-play svg {
+	width: 32px;
+	height: 32px;
+}
+
+.public-radio-status {
+	display: flex;
+	min-height: 22px;
+	align-items: center;
+	justify-content: center;
+	gap: 7px;
+	margin: 8px 0 0;
+	color: var(--radio-secondary);
+	font-size: 0.875rem;
+}
+
+.public-radio-live-dot {
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: #ed4049;
+}
+
+.public-radio-feedback {
+	margin: 0;
+	color: var(--radio-secondary);
+	font-size: 0.875rem;
+	line-height: 1.5;
+}
+
+.public-radio-settings {
+	width: 100%;
+	min-width: 0;
+}
+
+.public-radio-tools {
+	display: flex;
+	justify-content: center;
+	gap: 10px;
+}
+
+.public-radio-tools .is-recording {
+	background: #b72539;
+	color: white;
+}
+
+.public-radio-settings svg {
+	width: 20px;
+	height: 20px;
+}
+
+.public-radio-options {
+	display: grid;
+	gap: 8px;
+	padding-top: 14px;
+}
+
+.public-radio-options[hidden] {
+	display: none;
+}
+
+.public-radio-quality {
+	min-inline-size: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.public-radio-quality legend {
+	margin: 0 auto 8px;
+}
+
+.public-radio-quality-choices {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 70px), 1fr));
+	gap: 6px;
+}
+
+.public-radio-quality-choices button {
+	padding-inline: 8px;
+	font-size: 0.875rem;
+}
+
+.public-radio-quality-choices button[aria-pressed="true"] {
+	background: var(--radio-accent);
+	color: var(--radio-foreground);
+}
+
+.public-radio-download {
+	display: inline-flex;
+	min-height: 44px;
+	margin-top: 8px;
+	padding-inline: 10px;
+	align-items: center;
+	gap: 6px;
+	color: var(--radio-accent);
+}
+
+.public-radio-volume {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+
+.public-radio-volume input {
+	flex: 1;
+	min-width: 0;
+	min-height: 44px;
+	accent-color: var(--radio-accent);
+}
+
+.public-radio-traffic {
+	display: grid;
+	gap: 8px;
+	margin-top: 4px;
+	padding: 12px 0 0;
+	border-top: 1px solid var(--radio-control);
+}
+
+.public-radio-traffic h2 {
+	margin: 0;
+	color: var(--radio-secondary);
+	font-size: 0.875rem;
+	font-weight: 500;
+}
+
+.public-radio-traffic dl {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+	margin: 0;
+}
+
+.public-radio-traffic dt {
+	color: var(--radio-secondary);
+	font-size: 0.8125rem;
+}
+
+.public-radio-traffic dd {
+	margin: 2px 0 0;
+	color: var(--radio-text);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.public-radio-unavailable button {
+	padding-inline: 18px;
+}
+
+@media (max-width: 480px) {
+	.public-radio-shell {
+		background: var(--radio-panel);
+	}
+	.public-radio-player {
+		padding: 12px clamp(4px, 4vw, 16px);
+		border-radius: 0;
+		box-shadow: none;
+	}
+}
+
+@media (max-height: 520px) {
+	.public-radio-player {
+		gap: 14px;
+	}
+	.public-radio-art {
+		width: 84px;
+	}
+}

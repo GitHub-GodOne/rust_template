@@ -119,6 +119,16 @@ async fn super_admin_dashboard_overview_reports_live_data() {
 
         assert_eq!(data["system"]["db_ok"], true);
         assert!(!data["system"]["version"].as_str().unwrap().is_empty());
+        let interfaces = data["system"]["network_interfaces"].as_array().unwrap();
+        for interface in interfaces {
+            assert!(!interface["name"].as_str().unwrap().is_empty());
+            for address in interface["addresses"].as_array().unwrap() {
+                let ip: std::net::IpAddr = address["ip"].as_str().unwrap().parse().unwrap();
+                assert!(!ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast());
+                let max_prefix = if ip.is_ipv4() { 32 } else { 128 };
+                assert!(address["prefix"].as_u64().unwrap() <= max_prefix);
+            }
+        }
         assert_eq!(data["stats"]["users"]["total"].as_u64(), Some(users_before));
 
         let work_orders = &data["stats"]["work_orders"];
@@ -192,6 +202,7 @@ async fn dashboard_overview_hides_sections_without_permissions() {
         assert_eq!(status, 200);
         let data = &body["data"];
         assert_eq!(data["system"]["db_ok"], true);
+        assert!(data["system"]["network_interfaces"].is_null());
         for section in [
             "users",
             "work_orders",

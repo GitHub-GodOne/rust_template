@@ -38,6 +38,7 @@ import { formatBytes } from "../../../components/admin/finder/finderModel";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { useRemoteAudioStore } from "../../../stores/remoteAudio";
+import { PublicAudioSettingsCard } from "./PublicAudioSettingsCard";
 import "./remoteAudio.css";
 
 const QUALITY_KEY = "gpt-images-admin-remote-audio-quality";
@@ -315,7 +316,8 @@ function SessionsCard() {
       render: (_, record) => (
         <Space direction="vertical" size={0}>
           <span>
-            {record.user_name || (record.user_id ? `#${record.user_id}` : "-")}
+            {record.user_name ||
+              (record.user_id ? `#${record.user_id}` : t("公开访客"))}
           </span>
           <Typography.Text type="secondary">
             {record.user_email}
@@ -450,6 +452,7 @@ export function RemoteAudioPage() {
     <CrudPage title={t("远程音频")} className="remote-audio-page">
       <div className="remote-audio-layout">
         <ListenCard />
+        <PublicAudioSettingsCard />
         <SessionsCard />
       </div>
     </CrudPage>

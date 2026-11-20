@@ -29,6 +29,7 @@ import {
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  type DashboardNetworkInterface,
   type DashboardOverview,
   type DashboardTodo,
   fetchDashboardOverview,
@@ -213,6 +214,49 @@ function MoreLink({
   );
 }
 
+function HostNetworkCard({
+  interfaces,
+}: { interfaces: DashboardNetworkInterface[] }) {
+  return (
+    <SectionCard title={t("服务主机网络")}>
+      {interfaces.length === 0 ? (
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={t("未检测到网卡地址")}
+        />
+      ) : (
+        <>
+          <ul className="home-network-list">
+            {interfaces.map(({ name, addresses }) => (
+              <li key={name}>
+                <strong className="home-network-name">{name}</strong>
+                <ul className="home-network-addresses">
+                  {addresses.map(({ ip, prefix }) => (
+                    <li key={`${ip}/${prefix}`}>
+                      <span className="home-network-family">
+                        {ip.includes(":") ? "IPv6" : "IPv4"}
+                      </span>
+                      <Typography.Text
+                        className="home-network-address"
+                        copyable={{ text: ip }}
+                      >
+                        <span dir="ltr">{`${ip}/${prefix}`}</span>
+                      </Typography.Text>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+          <p className="home-network-note">
+            {t("显示服务所在主机的网卡地址；经过 NAT 时可能与公网地址不同。")}
+          </p>
+        </>
+      )}
+    </SectionCard>
+  );
+}
+
 function HomeSkeleton() {
   return (
     <div className="home-page" aria-busy="true">
@@ -289,6 +333,10 @@ export function HomePage() {
   }
 
   const overview = overviewQuery.data;
+  const networkInterfaces = overview.system.network_interfaces;
+  const systemSpan = overview.activity_trend
+    ? networkInterfaces ? 6 : 8
+    : networkInterfaces ? 12 : 24;
   const now = new Date();
   const kpis = buildKpis(overview.stats);
   const pendingTotal = pendingTodoTotal(overview.todos);
@@ -556,9 +604,9 @@ export function HomePage() {
         )}
       </Row>
 
-      <Row gutter={[16, 16]} className="home-row">
+      <Row gutter={[16, 16]} align="top" className="home-row">
         {overview.activity_trend && (
-          <Col xs={24} xl={16}>
+          <Col xs={24} xl={networkInterfaces ? 12 : 16}>
             <SectionCard
               title={t("近 7 日系统活动")}
               extra={
@@ -569,7 +617,11 @@ export function HomePage() {
             </SectionCard>
           </Col>
         )}
-        <Col xs={24} xl={overview.activity_trend ? 8 : 24}>
+        <Col
+          xs={24}
+          lg={networkInterfaces ? 12 : 24}
+          xl={systemSpan}
+        >
           <SectionCard title={t("系统信息")}>
             <dl className="home-system-list">
               <div>
@@ -634,6 +686,11 @@ export function HomePage() {
             )}
           </SectionCard>
         </Col>
+        {networkInterfaces && (
+          <Col xs={24} lg={12} xl={overview.activity_trend ? 6 : 12}>
+            <HostNetworkCard interfaces={networkInterfaces} />
+          </Col>
+        )}
       </Row>
 
       {listCards.length > 0 && (

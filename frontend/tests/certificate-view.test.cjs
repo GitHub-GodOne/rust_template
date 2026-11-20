@@ -11,7 +11,10 @@ const source = fs.readFileSync(
   "utf8",
 );
 const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  compilerOptions: {
+    module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2020,
+  },
 }).outputText;
 const output = { exports: {} };
 vm.runInNewContext(compiled, { require: i18nRequire, exports: output.exports });
@@ -19,12 +22,25 @@ const view = output.exports;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test("public and local URLs are previewed like the server builds them", () => {
-  assert.equal(view.previewUrl("App.Example.com", "direct", 443), "https://app.example.com");
-  assert.equal(view.previewUrl("app.example.com", "direct", 8443), "https://app.example.com:8443");
-  assert.equal(view.previewUrl("app.example.com", "tunnel", 8443), "https://app.example.com");
+  assert.equal(
+    view.previewUrl("App.Example.com", "direct", 443),
+    "https://app.example.com",
+  );
+  assert.equal(
+    view.previewUrl("app.example.com", "direct", 8443),
+    "https://app.example.com:8443",
+  );
+  assert.equal(
+    view.previewUrl("app.example.com", "tunnel", 8443),
+    "https://app.example.com",
+  );
   assert.equal(view.previewUrl("", "direct", 443), "https://example.com");
-  assert.equal(view.upstreamLabel("::1", 3000), "http://[::1]:3000");
-  assert.equal(view.upstreamLabel("", 8080), "http://127.0.0.1:8080");
+  assert.equal(view.upstreamLabel("http", "::1", 3000), "http://[::1]:3000");
+  assert.equal(
+    view.upstreamLabel("https", "api.example.com", 8443),
+    "https://api.example.com:8443",
+  );
+  assert.equal(view.upstreamLabel("http", "", 8080), "http://127.0.0.1:8080");
 });
 
 test("tones follow status and expiry", () => {
@@ -40,8 +56,8 @@ test("tones follow status and expiry", () => {
 });
 
 test("domain lists are split and de-duplicated", () => {
-  assert.deepEqual(plain(view.parseDomainList(" *.Example.com, example.com，\nexample.com. ")), [
-    "*.example.com",
-    "example.com",
-  ]);
+  assert.deepEqual(
+    plain(view.parseDomainList(" *.Example.com, example.com，\nexample.com. ")),
+    ["*.example.com", "example.com"],
+  );
 });

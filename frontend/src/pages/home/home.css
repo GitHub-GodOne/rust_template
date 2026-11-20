@@ -748,3 +748,63 @@
 		transition: none;
 	}
 }
+.home-network-list,
+.home-network-addresses {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.home-network-list > li {
+	padding-block: 8px;
+	border-bottom: 1px solid var(--home-line);
+}
+
+.home-network-name {
+	color: var(--home-ink);
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.home-network-addresses > li {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: center;
+	gap: 8px;
+}
+
+.home-network-family,
+.home-network-note {
+	color: var(--home-ink-secondary);
+	font-size: 12px;
+}
+
+.home-network-address.ant-typography {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 8px;
+	color: var(--home-ink);
+	font-family: ui-monospace, Consolas, monospace;
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.home-network-address .ant-typography-copy {
+	display: grid;
+	min-width: 36px;
+	min-height: 36px;
+	place-items: center;
+	margin-inline-start: 0;
+}
+
+.home-network-note {
+	margin: 10px 0 0;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+	.home-network-address .ant-typography-copy {
+		min-width: 44px;
+		min-height: 44px;
+	}
+}

@@ -9,6 +9,7 @@ import { AdminLayout } from "../layouts/AdminLayout";
 import { LoginPage } from "../pages/auth/LoginPage";
 import { HomePage } from "../pages/home/HomePage";
 import { ProfilePage } from "../pages/profile/ProfilePage";
+import { PublicRemoteAudioPage } from "../pages/public-audio/PublicRemoteAudioPage";
 import { SetupPage } from "../pages/setup/SetupPage";
 import { AiImagesPage } from "../pages/system/ai-images/AiImagesPage";
 import { ApiKeysPage } from "../pages/system/api-keys/ApiKeysPage";
@@ -33,9 +34,9 @@ import { NotificationsPage } from "../pages/system/notifications/NotificationsPa
 import { PaymentsPage } from "../pages/system/payments/PaymentsPage";
 import { PermissionsPage } from "../pages/system/permissions/PermissionsPage";
 import { ProjectCliPage } from "../pages/system/project-cli/ProjectCliPage";
+import { RatholePage } from "../pages/system/rathole/RatholePage";
 import { RecycleBinPage } from "../pages/system/recycle-bin/RecycleBinPage";
 import { RemoteAudioPage } from "../pages/system/remote-audio/RemoteAudioPage";
-import { RatholePage } from "../pages/system/rathole/RatholePage";
 import { RolesPage } from "../pages/system/roles/RolesPage";
 import { ScheduledTasksPage } from "../pages/system/scheduled-tasks/ScheduledTasksPage";
 import { SessionsPage } from "../pages/system/sessions/SessionsPage";
@@ -210,6 +211,7 @@ export function AppRouter() {
       <Routes>
         <Route path="/setup" element={<SetupPage />} />
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/radio/:slug" element={<PublicRemoteAudioPage />} />
         <Route
           path="/admin"
           element={
@@ -501,7 +503,14 @@ export function AppRouter() {
               </RequirePermission>
             }
           />
-          <Route path="system/rathole" element={<RequirePermission permission="system:rathole:list"><RatholePage /></RequirePermission>} />
+          <Route
+            path="system/rathole"
+            element={
+              <RequirePermission permission="system:rathole:list">
+                <RatholePage />
+              </RequirePermission>
+            }
+          />
           <Route
             path="system/ai-images"
             element={

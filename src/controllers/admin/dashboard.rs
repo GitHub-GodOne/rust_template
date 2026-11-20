@@ -1,6 +1,6 @@
 #![allow(clippy::missing_errors_doc)]
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveTime, Utc};
 use loco_rs::prelude::*;
@@ -8,7 +8,7 @@ use sea_orm::{
     ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 use serde::{Deserialize, Serialize};
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::{
     controllers::admin::{authorize, notifications, payments, users_admin, work_orders},
@@ -49,6 +49,19 @@ pub struct DashboardSystemStatus {
     pub version: String,
     pub environment: String,
     pub uptime_seconds: u64,
+    pub network_interfaces: Option<Vec<DashboardNetworkInterface>>,
+}
+
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct DashboardNetworkInterface {
+    pub name: String,
+    pub addresses: Vec<DashboardNetworkAddress>,
+}
+
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct DashboardNetworkAddress {
+    pub ip: String,
+    pub prefix: u8,
 }
 
 /// Each section is `None` when the current administrator lacks the matching
@@ -211,7 +224,7 @@ pub async fn overview(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiResu
 
     Ok(responses::ok(DashboardOverview {
         generated_at: Local::now().to_rfc3339(),
-        system: system_status(&ctx).await,
+        system: system_status(&ctx, viewer.can("system:monitor:view")).await,
         stats: DashboardStats {
             users,
             work_orders,
@@ -617,13 +630,49 @@ async fn load_recent_logins(ctx: &AppContext, user_id: i32) -> ApiResult<Vec<Das
         .collect())
 }
 
-async fn system_status(ctx: &AppContext) -> DashboardSystemStatus {
+async fn system_status(ctx: &AppContext, show_network: bool) -> DashboardSystemStatus {
     DashboardSystemStatus {
         db_ok: ctx.db.ping().await.is_ok(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         environment: ctx.environment.to_string(),
         uptime_seconds: process_uptime_seconds(),
+        network_interfaces: if show_network {
+            tokio::task::spawn_blocking(network_interfaces).await.ok()
+        } else {
+            None
+        },
     }
+}
+
+fn network_interfaces() -> Vec<DashboardNetworkInterface> {
+    let networks = Networks::new_with_refreshed_list();
+    let mut interfaces: Vec<_> = networks
+        .iter()
+        .filter_map(|(name, data)| {
+            let addresses: BTreeSet<_> = data
+                .ip_networks()
+                .iter()
+                .filter(|network| {
+                    !network.addr.is_loopback()
+                        && !network.addr.is_unspecified()
+                        && !network.addr.is_multicast()
+                })
+                .map(|network| (network.addr, network.prefix))
+                .collect();
+            (!addresses.is_empty()).then(|| DashboardNetworkInterface {
+                name: name.clone(),
+                addresses: addresses
+                    .into_iter()
+                    .map(|(ip, prefix)| DashboardNetworkAddress {
+                        ip: ip.to_string(),
+                        prefix,
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
+    interfaces.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    interfaces
 }
 
 fn process_uptime_seconds() -> u64 {

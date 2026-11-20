@@ -164,3 +164,67 @@ async fn every_listening_session_records_its_traffic() {
     })
     .await;
 }
+
+#[tokio::test]
+#[serial]
+async fn public_radio_directory_keeps_station_passwords_and_cors_scoped() {
+    request::<App, _, _>(|request, ctx| async move {
+        seed::<App>(&ctx).await.unwrap();
+        let admin = login_token(&request, "admin@example.com", "1234").await;
+        let (key, value) = prepare_data::auth_header(&admin);
+        let settings = request
+            .put("/api/admin/remote-audio/public-settings")
+            .add_header(key.clone(), value.clone())
+            .json(&serde_json::json!({
+                "enabled": true, "slug": "test-radio", "title": "Local", "subtitle": "Live",
+                "default_quality": "standard", "password": "test-radio-password",
+                "stations": [{"name": " Studio B ", "url": "https://STUDIO.example/radio/STUDIO/"}]
+            }))
+            .await;
+        assert_eq!(settings.status_code(), 200, "{}", settings.text());
+
+        let station = "/api/public/remote-audio/test-radio";
+        let origin = "https://directory.example";
+        let public = request.get(station).add_header("origin", origin).await;
+        assert_eq!(public.status_code(), 200, "{}", public.text());
+        assert_eq!(public.headers()["access-control-allow-origin"], "*");
+        let data: serde_json::Value = serde_json::from_str(&public.text()).unwrap();
+        assert_eq!(data["data"]["requires_password"], true);
+        assert_eq!(
+            data["data"]["stations"],
+            serde_json::json!([
+                {"name": "Studio B", "url": "https://studio.example/radio/studio"}
+            ])
+        );
+        assert!(!public.text().contains("test-radio-password"));
+
+        let ticket_path = format!("{station}/tickets");
+        let preflight = request
+            .method(axum::http::Method::OPTIONS, &ticket_path)
+            .add_header("origin", origin)
+            .add_header("access-control-request-method", "POST")
+            .add_header("access-control-request-headers", "content-type")
+            .await;
+        assert!(preflight.status_code().is_success());
+        assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
+
+        let denied = request
+            .post(&ticket_path)
+            .add_header("origin", origin)
+            .json(&serde_json::json!({ "password": "wrong" }))
+            .await;
+        assert_eq!(denied.status_code(), 403);
+        assert_eq!(denied.headers()["access-control-allow-origin"], "*");
+
+        let admin_api = request
+            .get("/api/admin/remote-audio/public-settings")
+            .add_header(key, value)
+            .add_header("origin", origin)
+            .await;
+        assert_eq!(admin_api.status_code(), 200);
+        assert!(!admin_api
+            .headers()
+            .contains_key("access-control-allow-origin"));
+    })
+    .await;
+}

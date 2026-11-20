@@ -24,10 +24,10 @@ use axum::extract::{
     Path, Query,
 };
 use chrono::{DateTime, Duration, Utc};
-use loco_rs::prelude::*;
+use loco_rs::{hash, prelude::*};
 use sea_orm::{
-    sea_query::Expr, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
-    QueryOrder, QuerySelect, Select,
+    sea_query::Expr, ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait,
+    IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Select, Set,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -36,7 +36,7 @@ use uuid::Uuid;
 use crate::{
     controllers::admin::{authorize, remote_sessions::RemoteSessionRecord, sessions},
     errors::{ApiError, ApiResult},
-    models::_entities::{remote_audio_sessions, users},
+    models::_entities::{remote_audio_sessions, system_settings, users},
     responses::{self, ApiResponse},
     services::{
         audio_capture::{self, Chunk, Quality, CHUNK_MS, QUALITIES},
@@ -52,6 +52,15 @@ const STATS_INTERVAL: StdDuration = StdDuration::from_secs(2);
 const FLUSH_EVERY_TICKS: u32 = 5;
 const DEFAULT_QUALITY: &str = "standard";
 const LOCAL_TARGET_KEY: &str = "local-audio";
+const PUBLIC_SETTINGS_GROUP: &str = "remote_audio_public";
+const PUBLIC_ENABLED_KEY: &str = "remote_audio.public.enabled";
+const PUBLIC_SLUG_KEY: &str = "remote_audio.public.slug";
+const PUBLIC_TITLE_KEY: &str = "remote_audio.public.title";
+const PUBLIC_SUBTITLE_KEY: &str = "remote_audio.public.subtitle";
+const PUBLIC_QUALITY_KEY: &str = "remote_audio.public.default_quality";
+const PUBLIC_PASSWORD_KEY: &str = "remote_audio.public.password_hash";
+const PUBLIC_STATIONS_KEY: &str = "remote_audio.public.stations";
+const MAX_PUBLIC_STATIONS: usize = 20;
 
 static TICKETS: OnceLock<Mutex<HashMap<String, AudioTicket>>> = OnceLock::new();
 static LIVE: OnceLock<Mutex<HashMap<i32, Arc<LiveAudio>>>> = OnceLock::new();
@@ -89,6 +98,57 @@ pub struct CreateAudioTicketParams {
 pub struct AudioTicketRecord {
     pub ticket: String,
     pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct PublicAudioSettingsRecord {
+    pub enabled: bool,
+    pub slug: String,
+    pub title: String,
+    pub subtitle: String,
+    pub default_quality: String,
+    pub has_password: bool,
+    pub public_path: String,
+    pub stations: Vec<PublicAudioStation>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, utoipa::ToSchema)]
+pub struct PublicAudioStation {
+    pub name: String,
+    pub url: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct SavePublicAudioSettingsParams {
+    pub enabled: bool,
+    pub slug: String,
+    pub title: String,
+    pub subtitle: String,
+    pub default_quality: String,
+    /// Empty or missing keeps the current password.
+    pub password: Option<String>,
+    /// Explicitly removes the saved password.
+    pub clear_password: Option<bool>,
+    /// Missing preserves the existing list; an empty list clears it.
+    pub stations: Option<Vec<PublicAudioStation>>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct PublicAudioPageRecord {
+    pub title: String,
+    pub subtitle: String,
+    pub requires_password: bool,
+    pub supported: bool,
+    pub message: Option<String>,
+    pub qualities: Vec<AudioQualityRecord>,
+    pub default_quality: String,
+    pub stations: Vec<PublicAudioStation>,
+}
+
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct CreatePublicAudioTicketParams {
+    pub quality: Option<String>,
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -143,7 +203,8 @@ pub struct AudioSessionQueryParams {
 
 #[derive(Debug, Clone)]
 struct AudioTicket {
-    user_id: i32,
+    user_id: Option<i32>,
+    is_public: bool,
     quality: Quality,
     client: ClientInfo,
     expires_at: DateTime<Utc>,
@@ -152,7 +213,8 @@ struct AudioTicket {
 /// A listening session while its WebSocket is open.
 struct LiveAudio {
     id: i32,
-    user_id: i32,
+    user_id: Option<i32>,
+    is_public: bool,
     quality: Quality,
     device: String,
     started_at: DateTime<Utc>,
@@ -179,11 +241,15 @@ impl LiveAudio {
         RemoteSessionRecord {
             kind: "audio".to_string(),
             id: self.id.to_string(),
-            user_id: self.user_id,
-            user_name: None,
+            user_id: self.user_id.unwrap_or_default(),
+            user_name: self.user_id.is_none().then(|| "公开访客".to_string()),
             user_email: None,
             target_key: LOCAL_TARGET_KEY.to_string(),
-            target_name: format!("本机音频（{}）", self.quality.key),
+            target_name: if self.is_public {
+                format!("公开音频（{}）", self.quality.key)
+            } else {
+                format!("本机音频（{}）", self.quality.key)
+            },
             address: Some(self.device.clone()).filter(|device| !device.is_empty()),
             status: "running".to_string(),
             viewers: 1,
@@ -210,6 +276,213 @@ fn quality_record(quality: &Quality) -> AudioQualityRecord {
     }
 }
 
+#[derive(Clone)]
+struct PublicAudioConfig {
+    enabled: bool,
+    slug: String,
+    title: String,
+    subtitle: String,
+    default_quality: String,
+    password_hash: String,
+    stations: Vec<PublicAudioStation>,
+}
+
+impl Default for PublicAudioConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            slug: "radio".to_string(),
+            title: "此刻正在播放".to_string(),
+            subtitle: "来自这台设备的实时声音".to_string(),
+            default_quality: DEFAULT_QUALITY.to_string(),
+            password_hash: String::new(),
+            stations: Vec::new(),
+        }
+    }
+}
+
+impl PublicAudioConfig {
+    fn record(&self) -> PublicAudioSettingsRecord {
+        PublicAudioSettingsRecord {
+            enabled: self.enabled,
+            slug: self.slug.clone(),
+            title: self.title.clone(),
+            subtitle: self.subtitle.clone(),
+            default_quality: self.default_quality.clone(),
+            has_password: !self.password_hash.is_empty(),
+            public_path: format!("/radio/{}", self.slug),
+            stations: self.stations.clone(),
+        }
+    }
+}
+
+async fn load_public_config(db: &DatabaseConnection) -> Result<PublicAudioConfig, sea_orm::DbErr> {
+    let rows = system_settings::Entity::find()
+        .filter(system_settings::Column::GroupKey.eq(PUBLIC_SETTINGS_GROUP))
+        .all(db)
+        .await?;
+    let values: HashMap<String, String> = rows
+        .into_iter()
+        .map(|setting| (setting.key, setting.value))
+        .collect();
+    let defaults = PublicAudioConfig::default();
+    Ok(PublicAudioConfig {
+        enabled: values
+            .get(PUBLIC_ENABLED_KEY)
+            .is_some_and(|value| value == "true"),
+        slug: values
+            .get(PUBLIC_SLUG_KEY)
+            .cloned()
+            .unwrap_or(defaults.slug),
+        title: values
+            .get(PUBLIC_TITLE_KEY)
+            .cloned()
+            .unwrap_or(defaults.title),
+        subtitle: values
+            .get(PUBLIC_SUBTITLE_KEY)
+            .cloned()
+            .unwrap_or(defaults.subtitle),
+        default_quality: values
+            .get(PUBLIC_QUALITY_KEY)
+            .cloned()
+            .unwrap_or(defaults.default_quality),
+        password_hash: values.get(PUBLIC_PASSWORD_KEY).cloned().unwrap_or_default(),
+        stations: values
+            .get(PUBLIC_STATIONS_KEY)
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default(),
+    })
+}
+
+struct SettingSpec<'a> {
+    key: &'a str,
+    name: &'a str,
+    value: String,
+    value_type: &'a str,
+    encrypted: bool,
+    sort_order: i32,
+}
+
+async fn save_public_setting(
+    db: &DatabaseConnection,
+    user_id: i32,
+    spec: SettingSpec<'_>,
+) -> Result<(), sea_orm::DbErr> {
+    if let Some(setting) = system_settings::Entity::find()
+        .filter(system_settings::Column::Key.eq(spec.key))
+        .one(db)
+        .await?
+    {
+        let mut active = setting.into_active_model();
+        active.name = Set(spec.name.to_string());
+        active.group_key = Set(PUBLIC_SETTINGS_GROUP.to_string());
+        active.value = Set(spec.value);
+        active.value_type = Set(spec.value_type.to_string());
+        active.is_builtin = Set(true);
+        active.is_encrypted = Set(spec.encrypted);
+        active.sort_order = Set(spec.sort_order);
+        active.updated_by = Set(Some(user_id));
+        active.update(db).await?;
+    } else {
+        system_settings::ActiveModel {
+            key: Set(spec.key.to_string()),
+            name: Set(spec.name.to_string()),
+            group_key: Set(PUBLIC_SETTINGS_GROUP.to_string()),
+            value: Set(spec.value),
+            value_type: Set(spec.value_type.to_string()),
+            default_value: Set(None),
+            description: Set(None),
+            is_public: Set(false),
+            is_builtin: Set(true),
+            is_encrypted: Set(spec.encrypted),
+            sort_order: Set(spec.sort_order),
+            created_by: Set(Some(user_id)),
+            updated_by: Set(Some(user_id)),
+            ..Default::default()
+        }
+        .insert(db)
+        .await?;
+    }
+    Ok(())
+}
+
+fn normalize_public_slug(value: &str) -> ApiResult<String> {
+    let slug = value.trim().trim_matches('/').to_ascii_lowercase();
+    let valid = (2..=64).contains(&slug.len())
+        && slug
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+        && slug
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric());
+    if !valid {
+        return Err(ApiError::bad_request(
+            "公开地址标识需为 2–64 位，只能包含字母、数字、短横线和下划线，并以字母或数字开头",
+        ));
+    }
+    Ok(slug)
+}
+
+fn validate_public_text(value: &str, label: &str, max: usize) -> ApiResult<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(ApiError::bad_request(format!("{label}不能为空")));
+    }
+    if value.chars().count() > max {
+        return Err(ApiError::bad_request(format!(
+            "{label}不能超过 {max} 个字符"
+        )));
+    }
+    Ok(value.to_string())
+}
+
+fn normalize_public_stations(
+    stations: Vec<PublicAudioStation>,
+) -> ApiResult<Vec<PublicAudioStation>> {
+    if stations.len() > MAX_PUBLIC_STATIONS {
+        return Err(ApiError::bad_request("最多添加 20 个外部电台"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    stations.into_iter().map(|station| {
+        let name = validate_public_text(&station.name, "电台名称", 80)?;
+        let invalid = || ApiError::bad_request("请输入完整的 HTTP 或 HTTPS 公开收听链接，例如 https://example.com/radio/my-radio");
+        let raw = station.url.trim();
+        if raw.len() > 2048 || !(raw.starts_with("http://") || raw.starts_with("https://")) {
+            return Err(invalid());
+        }
+        let parsed = url::Url::parse(raw).map_err(|_| invalid())?;
+        if parsed.host().is_none() || !parsed.username().is_empty() || parsed.password().is_some()
+            || parsed.query().is_some() || parsed.fragment().is_some() {
+            return Err(invalid());
+        }
+        let slug = parsed.path().strip_prefix("/radio/").ok_or_else(invalid)?.trim_end_matches('/');
+        if slug.contains('/') {
+            return Err(invalid());
+        }
+        let slug = normalize_public_slug(slug).map_err(|_| invalid())?;
+        let url = format!("{}/radio/{slug}", parsed.origin().ascii_serialization());
+        if !seen.insert(url.clone()) {
+            return Err(ApiError::bad_request("不能添加重复的电台链接"));
+        }
+        Ok(PublicAudioStation { name, url })
+    }).collect()
+}
+
+async fn audio_support_record() -> ApiResult<AudioStatusRecord> {
+    let support = tokio::task::spawn_blocking(audio_capture::support)
+        .await
+        .map_err(|_| ApiError::internal("failed to probe audio capture"))?;
+    Ok(AudioStatusRecord {
+        supported: support.supported,
+        backend: support.backend.map(ToString::to_string),
+        device: support.device,
+        message: support.message,
+        qualities: QUALITIES.iter().map(quality_record).collect(),
+        default_quality: DEFAULT_QUALITY.to_string(),
+    })
+}
+
 #[utoipa::path(
     get,
     path = "/api/admin/remote-audio/status",
@@ -220,16 +493,148 @@ fn quality_record(quality: &Quality) -> AudioQualityRecord {
 #[debug_handler]
 pub async fn status(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiResult<Response> {
     authorize(&ctx, &auth, LIST_PERMISSION).await?;
-    let support = tokio::task::spawn_blocking(audio_capture::support)
-        .await
-        .map_err(|_| ApiError::internal("failed to probe audio capture"))?;
-    Ok(responses::ok(AudioStatusRecord {
-        supported: support.supported,
-        backend: support.backend.map(ToString::to_string),
-        device: support.device,
-        message: support.message,
-        qualities: QUALITIES.iter().map(quality_record).collect(),
-        default_quality: DEFAULT_QUALITY.to_string(),
+    Ok(responses::ok(audio_support_record().await?))
+}
+
+#[debug_handler]
+pub async fn public_settings(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+) -> ApiResult<Response> {
+    authorize(&ctx, &auth, LIST_PERMISSION).await?;
+    Ok(responses::ok(load_public_config(&ctx.db).await?.record()))
+}
+
+#[debug_handler]
+pub async fn update_public_settings(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+    Json(params): Json<SavePublicAudioSettingsParams>,
+) -> ApiResult<Response> {
+    let user = authorize(&ctx, &auth, LISTEN_PERMISSION).await?;
+    let previous = load_public_config(&ctx.db).await?;
+    let slug = normalize_public_slug(&params.slug)?;
+    let title = validate_public_text(&params.title, "页面标题", 80)?;
+    let subtitle = validate_public_text(&params.subtitle, "页面副标题", 160)?;
+    let quality = audio_capture::quality(params.default_quality.trim())
+        .ok_or_else(|| ApiError::bad_request("默认音质无效"))?;
+    let stations = normalize_public_stations(params.stations.unwrap_or(previous.stations))?;
+    let stations_json = serde_json::to_string(&stations)
+        .map_err(|_| ApiError::internal("failed to encode public radio stations"))?;
+    let password_hash = if params.clear_password.unwrap_or(false) {
+        String::new()
+    } else if let Some(password) = params
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|password| !password.is_empty())
+    {
+        if password.chars().count() > 128 {
+            return Err(ApiError::bad_request("访问密码不能超过 128 个字符"));
+        }
+        let password = password.to_string();
+        tokio::task::spawn_blocking(move || hash::hash_password(&password))
+            .await
+            .map_err(|_| ApiError::internal("生成访问密码失败"))?
+            .map_err(|_| ApiError::internal("生成访问密码失败"))?
+    } else {
+        previous.password_hash.clone()
+    };
+    let access_changed = previous.enabled != params.enabled
+        || previous.slug != slug
+        || previous.password_hash != password_hash;
+
+    let specs = [
+        SettingSpec {
+            key: PUBLIC_ENABLED_KEY,
+            name: "启用远程音频公开页面",
+            value: params.enabled.to_string(),
+            value_type: "boolean",
+            encrypted: false,
+            sort_order: 500,
+        },
+        SettingSpec {
+            key: PUBLIC_SLUG_KEY,
+            name: "远程音频公开地址",
+            value: slug,
+            value_type: "string",
+            encrypted: false,
+            sort_order: 501,
+        },
+        SettingSpec {
+            key: PUBLIC_TITLE_KEY,
+            name: "远程音频公开页标题",
+            value: title,
+            value_type: "string",
+            encrypted: false,
+            sort_order: 502,
+        },
+        SettingSpec {
+            key: PUBLIC_SUBTITLE_KEY,
+            name: "远程音频公开页副标题",
+            value: subtitle,
+            value_type: "string",
+            encrypted: false,
+            sort_order: 503,
+        },
+        SettingSpec {
+            key: PUBLIC_QUALITY_KEY,
+            name: "远程音频公开页默认音质",
+            value: quality.key.to_string(),
+            value_type: "string",
+            encrypted: false,
+            sort_order: 504,
+        },
+        SettingSpec {
+            key: PUBLIC_PASSWORD_KEY,
+            name: "远程音频公开页访问密码",
+            value: password_hash,
+            value_type: "secret",
+            encrypted: true,
+            sort_order: 505,
+        },
+        SettingSpec {
+            key: PUBLIC_STATIONS_KEY,
+            name: "公开收听页外部电台",
+            value: stations_json,
+            value_type: "json",
+            encrypted: false,
+            sort_order: 506,
+        },
+    ];
+    for spec in specs {
+        save_public_setting(&ctx.db, user.id, spec).await?;
+    }
+
+    // Existing anonymous tickets/connections must not outlive an access change.
+    if access_changed {
+        if let Ok(mut tickets) = ticket_store().lock() {
+            tickets.retain(|_, ticket| !ticket.is_public);
+        }
+        stop_where(|live| live.is_public, "admin");
+    }
+    Ok(responses::ok(load_public_config(&ctx.db).await?.record()))
+}
+
+#[debug_handler]
+pub async fn public_page(
+    State(ctx): State<AppContext>,
+    Path(slug): Path<String>,
+) -> ApiResult<Response> {
+    let config = load_public_config(&ctx.db).await?;
+    if !config.enabled || config.slug != normalize_public_slug(&slug)? {
+        return Err(ApiError::not_found("公开收听页面不存在或尚未开放"));
+    }
+    let status = audio_support_record().await?;
+    Ok(responses::ok(PublicAudioPageRecord {
+        title: config.title,
+        subtitle: config.subtitle,
+        requires_password: !config.password_hash.is_empty(),
+        supported: status.supported,
+        message: status.message,
+        qualities: status.qualities,
+        default_quality: config.default_quality,
+        stations: config.stations,
     }))
 }
 
@@ -269,7 +674,63 @@ pub async fn create_ticket(
     store.insert(
         ticket.clone(),
         AudioTicket {
-            user_id: user.id,
+            user_id: Some(user.id),
+            is_public: false,
+            quality,
+            client,
+            expires_at,
+        },
+    );
+    drop(store);
+    Ok(responses::ok(AudioTicketRecord {
+        ticket,
+        expires_at: expires_at.to_rfc3339(),
+    }))
+}
+
+#[debug_handler]
+pub async fn create_public_ticket(
+    State(ctx): State<AppContext>,
+    Path(slug): Path<String>,
+    client: ClientInfo,
+    Json(params): Json<CreatePublicAudioTicketParams>,
+) -> ApiResult<Response> {
+    let config = load_public_config(&ctx.db).await?;
+    if !config.enabled || config.slug != normalize_public_slug(&slug)? {
+        return Err(ApiError::not_found("公开收听页面不存在或尚未开放"));
+    }
+    if !config.password_hash.is_empty() {
+        let password = params.password.unwrap_or_default();
+        let password_hash = config.password_hash;
+        let valid = tokio::task::spawn_blocking(move || {
+            hash::verify_password(password.trim(), &password_hash)
+        })
+        .await
+        .unwrap_or(false);
+        if !valid {
+            return Err(ApiError::forbidden("访问密码不正确").with_code("AUDIO_PASSWORD"));
+        }
+    }
+    let key = params
+        .quality
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .unwrap_or(&config.default_quality);
+    let quality = audio_capture::quality(key)
+        .ok_or_else(|| ApiError::bad_request(format!("不支持的音质：{key}")))?;
+    let ticket = Uuid::new_v4().to_string();
+    let expires_at = Utc::now() + Duration::seconds(TICKET_TTL_SECONDS);
+    let mut store = ticket_store()
+        .lock()
+        .map_err(|_| ApiError::internal("failed to lock audio ticket store"))?;
+    let now = Utc::now();
+    store.retain(|_, ticket| ticket.expires_at > now);
+    store.insert(
+        ticket.clone(),
+        AudioTicket {
+            user_id: None,
+            is_public: true,
             quality,
             client,
             expires_at,
@@ -366,6 +827,7 @@ async fn handle_socket(db: DatabaseConnection, mut socket: WebSocket, ticket: Au
     let live = Arc::new(LiveAudio {
         id: row.id,
         user_id: ticket.user_id,
+        is_public: ticket.is_public,
         quality: ticket.quality,
         device: device.clone(),
         started_at,
@@ -420,7 +882,7 @@ async fn insert_session(
         user_agent: Set(ticket.client.user_agent.clone()),
         started_at: Set(started_at.into()),
         ended_at: Set(failed.map(|_| started_at.into())),
-        user_id: Set(Some(ticket.user_id)),
+        user_id: Set(ticket.user_id),
         ..Default::default()
     }
     .insert(db)
@@ -628,7 +1090,11 @@ async fn filtered_query(
 ) -> ApiResult<Select<remote_audio_sessions::Entity>> {
     let mut query = remote_audio_sessions::Entity::find();
     if let Some(ids) = sessions::visible_user_ids(ctx, actor).await? {
-        query = query.filter(remote_audio_sessions::Column::UserId.is_in(ids));
+        query = query.filter(
+            remote_audio_sessions::Column::UserId
+                .is_null()
+                .or(remote_audio_sessions::Column::UserId.is_in(ids)),
+        );
     }
     if let Some(user_id) = params.user_id {
         query = query.filter(remote_audio_sessions::Column::UserId.eq(user_id));
@@ -704,7 +1170,7 @@ fn stop_where(predicate: impl Fn(&LiveAudio) -> bool, reason: &'static str) -> V
 /// Ends every listening session of a user (disabled or deleted account).
 #[must_use = "returns how many sessions were closed"]
 pub fn close_user_sessions(user_id: i32) -> usize {
-    stop_where(|live| live.user_id == user_id, "user_disabled").len()
+    stop_where(|live| live.user_id == Some(user_id), "user_disabled").len()
 }
 
 /// Every user's live listening sessions, for the 在线会话 admin page.
@@ -723,4 +1189,72 @@ pub fn close_remote_session(id: &str) -> Option<RemoteSessionRecord> {
     stop_where(|live| live.id == id, "admin")
         .first()
         .map(|live| live.remote_record())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        normalize_public_slug, normalize_public_stations, validate_public_text, PublicAudioConfig,
+        PublicAudioStation,
+    };
+
+    #[test]
+    fn station_urls_are_canonical_and_only_point_to_public_radio_pages() {
+        let station = |url: &str| PublicAudioStation {
+            name: "  Studio  ".into(),
+            url: url.into(),
+        };
+        let urls = normalize_public_stations(vec![
+            station(" https://Example.COM:443/radio/Studio_A/ "),
+            station("http://[::1]:5150/radio/local"),
+        ])
+        .unwrap();
+        assert_eq!(
+            urls[0],
+            PublicAudioStation {
+                name: "Studio".into(),
+                url: "https://example.com/radio/studio_a".into()
+            }
+        );
+        assert_eq!(urls[1].url, "http://[::1]:5150/radio/local");
+        for invalid in [
+            "ftp://example.com/radio/live",
+            "https://user:pass@example.com/radio/live",
+            "https://example.com/admin",
+            "https://example.com/radio/live/?password=secret",
+            "https://example.com/radio/live/extra",
+        ] {
+            assert!(
+                normalize_public_stations(vec![station(invalid)]).is_err(),
+                "{invalid}"
+            );
+        }
+        assert!(normalize_public_stations(vec![
+            station("https://a.example/radio/live"),
+            station("https://A.example:443/radio/LIVE/")
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn public_audio_slug_is_normalized_and_rejects_paths() {
+        assert_eq!(
+            normalize_public_slug(" /My-Radio_2/ ").unwrap(),
+            "my-radio_2"
+        );
+        assert!(normalize_public_slug("a").is_err());
+        assert!(normalize_public_slug("radio/live").is_err());
+        assert!(normalize_public_slug("中文电台").is_err());
+    }
+
+    #[test]
+    fn public_audio_defaults_to_closed_and_without_password() {
+        let config = PublicAudioConfig::default();
+        let record = config.record();
+        assert!(!record.enabled);
+        assert!(!record.has_password);
+        assert_eq!(record.public_path, "/radio/radio");
+        assert!(validate_public_text("  Live now  ", "title", 80).is_ok());
+        assert!(validate_public_text("", "title", 80).is_err());
+    }
 }

@@ -1,6 +1,6 @@
 //! Domain certificates and domain → local service mappings.
 //!
-//! A mapping publishes `upstream_host:upstream_port` under a domain, either
+//! A mapping publishes an HTTP or HTTPS upstream under a domain, either
 //! - `direct`: Let's Encrypt certificate (DNS-01 via Cloudflare) served by the
 //!   built-in HTTPS proxy on 443 or any custom port, with A/AAAA records kept
 //!   pointed at this host; or
@@ -382,7 +382,7 @@ pub fn normalize_domain(value: &str, allow_wildcard: bool) -> Result<String, Str
 pub fn validate_upstream_host(value: &str) -> Result<String, String> {
     let value = value.trim().trim_start_matches('[').trim_end_matches(']');
     if value.is_empty() {
-        return Err("本地服务地址不能为空".to_string());
+        return Err("上游服务地址不能为空".to_string());
     }
     if value.parse::<std::net::IpAddr>().is_ok() || value.eq_ignore_ascii_case("localhost") {
         return Ok(value.to_ascii_lowercase());
@@ -394,7 +394,15 @@ pub fn validate_upstream_host(value: &str) -> Result<String, String> {
     {
         return Ok(value.to_ascii_lowercase());
     }
-    Err(format!("{value} 不是有效的本地服务地址"))
+    Err(format!("{value} 不是有效的上游服务地址"))
+}
+
+pub fn validate_upstream_scheme(value: &str) -> Result<String, String> {
+    let value = value.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "http" | "https" => Ok(value),
+        _ => Err("上游协议只能是 http 或 https".to_string()),
+    }
 }
 
 pub fn validate_port(value: i32, field: &str) -> Result<u16, String> {
@@ -497,7 +505,10 @@ pub fn tunnel_ingress(mappings: &[&domain_mappings::Model]) -> serde_json::Value
             };
             serde_json::json!({
                 "hostname": mapping.domain,
-                "service": format!("http://{host}:{}", mapping.upstream_port),
+                "service": format!(
+                    "{}://{host}:{}",
+                    mapping.upstream_scheme, mapping.upstream_port
+                ),
             })
         })
         .collect();
@@ -1003,6 +1014,7 @@ async fn apply_proxy(
             Some(proxy::ProxyRoute {
                 port: u16::try_from(mapping.public_port).ok()?,
                 host: mapping.domain.clone(),
+                upstream_scheme: mapping.upstream_scheme.clone(),
                 upstream_host: mapping.upstream_host.clone(),
                 upstream_port: u16::try_from(mapping.upstream_port).ok()?,
                 allowed_ips: serde_json::from_str::<Vec<String>>(&mapping.allowed_ips)
@@ -1180,6 +1192,7 @@ mod tests {
             name: domain.to_string(),
             domain: domain.to_string(),
             mode: MODE_TUNNEL.to_string(),
+            upstream_scheme: "http".to_string(),
             upstream_host: host.to_string(),
             upstream_port: port,
             public_port: 443,
@@ -1231,6 +1244,8 @@ mod tests {
         assert_eq!(validate_upstream_host("[::1]").unwrap(), "::1");
         assert_eq!(validate_upstream_host("LocalHost").unwrap(), "localhost");
         assert!(validate_upstream_host("bad host").is_err());
+        assert_eq!(validate_upstream_scheme(" HTTPS ").unwrap(), "https");
+        assert!(validate_upstream_scheme("ftp").is_err());
         assert_eq!(validate_port(443, "端口").unwrap(), 443);
         assert!(validate_port(0, "端口").is_err());
         assert!(validate_port(70_000, "端口").is_err());

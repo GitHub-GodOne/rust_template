@@ -8,6 +8,15 @@ import "./index.css";
 import "./styles/dark-theme.css";
 
 function configureResponsiveViewport() {
+  const viewport = document.querySelector<HTMLMetaElement>(
+    'meta[name="viewport"]',
+  );
+  if (window.location.pathname.startsWith("/radio/")) {
+    if (viewport) {
+      viewport.content = "width=device-width, initial-scale=1, viewport-fit=cover";
+    }
+    return;
+  }
   const mobileUserAgent =
     /Android|iPhone|iPad|iPod|IEMobile|Opera Mini|Mobile/i.test(
       navigator.userAgent,
@@ -19,9 +28,6 @@ function configureResponsiveViewport() {
     return;
   }
 
-  const viewport = document.querySelector<HTMLMetaElement>(
-    'meta[name="viewport"]',
-  );
   if (viewport) {
     viewport.content = "width=1200, viewport-fit=cover";
   }

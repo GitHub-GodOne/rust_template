@@ -5,6 +5,10 @@ import {
   buildRemoteAudioWebSocketUrl,
   createRemoteAudioTicket,
 } from "../api/admin/remoteAudio";
+import {
+  buildPublicRemoteAudioWebSocketUrl,
+  createPublicRemoteAudioTicket,
+} from "../api/publicRemoteAudio";
 import { t } from "../i18n";
 
 /**
@@ -41,6 +45,12 @@ type RemoteAudioState = {
   volume: number;
   muted: boolean;
   start: (quality: RemoteAudioQualityKey) => Promise<void>;
+  startPublic: (
+    slug: string,
+    password: string,
+    quality: RemoteAudioQualityKey,
+    origin?: string,
+  ) => Promise<void>;
   stop: () => void;
   setVolume: (volume: number) => void;
   setMuted: (muted: boolean) => void;
@@ -53,11 +63,14 @@ const JITTER_SECONDS = 0.15;
 const MAX_DELAY_SECONDS = 0.8;
 const UI_REFRESH_MS = 500;
 const BITRATE_WINDOW_MS = 3000;
+const FORMAT_TIMEOUT_MS = 15_000;
+const PUBLIC_RECONNECT_LIMIT = 3;
 
 function loadVolume() {
   try {
-    const value = Number(localStorage.getItem(VOLUME_KEY));
-    return Number.isFinite(value) && value > 0 && value <= 1 ? value : 0.8;
+    const saved = localStorage.getItem(VOLUME_KEY);
+    const value = saved === null ? Number.NaN : Number(saved);
+    return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 0.8;
   } catch {
     return 0.8;
   }
@@ -68,11 +81,13 @@ const reconnectDelay = (attempt: number) =>
   Math.min(1000 * 2 ** Math.max(0, attempt - 1), 10_000);
 
 type Format = { sampleRate: number; channels: number };
+type RecordFrame = (pcm: ArrayBuffer, scheduledAt: number) => void;
 
 /** Sound output that outlives reconnects: graph, gain and media element. */
 type Output = {
   context: AudioContext;
   gain: GainNode;
+  ready: Promise<void>;
   /** Plays the graph as media so it keeps running in the background. */
   element?: HTMLAudioElement;
 };
@@ -80,6 +95,7 @@ type Output = {
 type Engine = {
   output: Output;
   quality: RemoteAudioQualityKey;
+  source: TicketSource;
   socket?: WebSocket;
   format?: Format;
   nextTime: number;
@@ -89,12 +105,38 @@ type Engine = {
   peak: number;
   timer: number;
   reconnectTimer?: number;
+  formatTimer?: number;
   attempt: number;
   /** Stopped by the user (or a new session); no reconnecting. */
   stopping: boolean;
+  recordFrame?: RecordFrame;
 };
 
+type TicketSource =
+  | { kind: "admin" }
+  | { kind: "public"; slug: string; password: string; origin: string };
+
 let engine: Engine | null = null;
+let lastSource: TicketSource = { kind: "admin" };
+
+/** Tap the public playback stream before local volume and mute are applied. */
+export function tapPublicAudio(onFrame: RecordFrame) {
+  const current = engine;
+  if (current?.source.kind !== "public" || !current.format || current.recordFrame ||
+      useRemoteAudioStore.getState().status !== "playing") return;
+  const { sampleRate, channels } = current.format;
+  current.recordFrame = (pcm, time) => {
+    if (current.format?.sampleRate === sampleRate && current.format.channels === channels) {
+      onFrame(pcm, time);
+    }
+  };
+  return {
+    sampleRate,
+    channels,
+    now: () => current.output.context.currentTime,
+    unsubscribe: () => { current.recordFrame = undefined; },
+  };
+}
 
 const closeReasonMessage = (reason: string) =>
   reason === "user_disabled"
@@ -103,28 +145,37 @@ const closeReasonMessage = (reason: string) =>
 
 /** Must run inside the click that starts listening (autoplay rules). */
 function openOutput(volume: number, muted: boolean): Output {
-  const context = new AudioContext({ latencyHint: "interactive" });
-  void context.resume();
+  const AudioContextClass =
+    window.AudioContext ??
+    (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioContextClass) throw new Error(t("当前浏览器无法播放音频"));
+  const context = new AudioContextClass({ latencyHint: "interactive" });
   const gain = context.createGain();
   gain.gain.value = muted ? 0 : volume;
-  let element: HTMLAudioElement | undefined;
+  const output: Output = { context, gain, ready: context.resume() };
+  const useDirectOutput = () => {
+    if (context.state === "closed") return;
+    if (output.element) {
+      output.element.pause();
+      output.element.srcObject = null;
+      output.element = undefined;
+    }
+    gain.disconnect();
+    gain.connect(context.destination);
+  };
   try {
     const destination = context.createMediaStreamDestination();
     gain.connect(destination);
-    element = new Audio();
+    const element = new Audio();
+    output.element = element;
     element.setAttribute("playsinline", "");
     element.srcObject = destination.stream;
-    void element.play().catch(() => {
-      // Media elements refused: fall back to the plain graph output.
-      gain.disconnect();
-      gain.connect(context.destination);
-    });
+    void element.play().catch(useDirectOutput);
   } catch {
-    // No MediaStream output (old browser): plain Web Audio, foreground only.
-    element = undefined;
-    gain.connect(context.destination);
+    // Fall back to Web Audio if the media element cannot play the stream.
+    useDirectOutput();
   }
-  return { context, gain, element };
+  return output;
 }
 
 function closeOutput(output: Output) {
@@ -148,6 +199,8 @@ function resumeOutput(output: Output) {
 export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
   const media =
     typeof navigator !== "undefined" ? navigator.mediaSession : undefined;
+  let restartPlayback = (quality: RemoteAudioQualityKey) =>
+    get().start(quality);
 
   const showMediaSession = (device?: string) => {
     if (!media) return;
@@ -161,10 +214,7 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
       media.setActionHandler("stop", () => teardown());
       media.setActionHandler("play", () => {
         const quality = get().quality;
-        if (quality && !engine)
-          void get()
-            .start(quality)
-            .catch(() => {});
+        if (quality && !engine) void restartPlayback(quality).catch(() => {});
       });
     } catch {
       // Media Session is optional.
@@ -191,6 +241,7 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
   };
 
   const closeSocket = (current: Engine) => {
+    window.clearTimeout(current.formatTimer);
     const socket = current.socket;
     current.socket = undefined;
     if (!socket) return;
@@ -216,11 +267,13 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
     }
     document.removeEventListener("visibilitychange", onVisible);
     hideMediaSession();
+    lastSource = { kind: "admin" };
     set({
       status: "idle",
       level: 0,
       bitrateKbps: 0,
       reconnectAttempt: undefined,
+      ...(current ? { bytesReceived: current.bytes } : {}),
       ...(error ? { error } : {}),
     });
   };
@@ -262,6 +315,7 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
     source.buffer = buffer;
     source.connect(gain);
     source.start(current.nextTime);
+    current.recordFrame?.(data, current.nextTime);
     current.nextTime += buffer.duration;
   };
 
@@ -274,6 +328,12 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
     }
     switch (message.type) {
       case "format":
+        if (!Number.isInteger(message.sample_rate) || message.sample_rate < 8000 || message.sample_rate > 96000 ||
+            (message.channels !== 1 && message.channels !== 2)) {
+          teardown(t("所选电台的音频格式不受支持"));
+          return;
+        }
+        window.clearTimeout(current.formatTimer);
         current.format = {
           sampleRate: message.sample_rate,
           channels: Math.max(1, message.channels),
@@ -304,7 +364,17 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
   const connect = async (current: Engine) => {
     let ticket: string;
     try {
-      ticket = (await createRemoteAudioTicket(current.quality)).ticket;
+      ticket =
+        current.source.kind === "public"
+          ? (
+              await createPublicRemoteAudioTicket(
+                current.source.slug,
+                current.quality,
+                current.source.password,
+                  current.source.origin,
+              )
+            ).ticket
+          : (await createRemoteAudioTicket(current.quality)).ticket;
     } catch (error) {
       if (engine !== current) return;
       if (current.attempt > 0) {
@@ -315,21 +385,37 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
       throw error;
     }
     if (engine !== current) return;
-    const socket = new WebSocket(buildRemoteAudioWebSocketUrl(ticket));
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(
+        current.source.kind === "public"
+          ? buildPublicRemoteAudioWebSocketUrl(ticket, current.source.origin)
+          : buildRemoteAudioWebSocketUrl(ticket),
+      );
+    } catch {
+      teardown(t("连接失败"));
+      return;
+    }
     socket.binaryType = "arraybuffer";
     current.socket = socket;
     current.format = undefined;
     current.nextTime = 0;
+    current.formatTimer = window.setTimeout(() => {
+      if (engine !== current || current.socket !== socket) return;
+      closeSocket(current);
+      scheduleReconnect(current);
+    }, FORMAT_TIMEOUT_MS);
     socket.onmessage = (event) => {
       if (engine !== current || current.socket !== socket) return;
       if (typeof event.data === "string") {
         handleMessage(current, event.data);
-      } else {
+      } else if (event.data instanceof ArrayBuffer && event.data.byteLength <= 128 * 1024 && event.data.byteLength % 2 === 0) {
         play(current, event.data as ArrayBuffer);
       }
     };
     socket.onclose = () => {
       if (engine !== current || current.socket !== socket) return;
+      window.clearTimeout(current.formatTimer);
       current.socket = undefined;
       // Dropped (network change, phone in the background): open it again.
       scheduleReconnect(current);
@@ -338,6 +424,10 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
 
   const scheduleReconnect = (current: Engine) => {
     if (current.stopping || engine !== current) return;
+    if (current.source.kind === "public" && current.attempt >= PUBLIC_RECONNECT_LIMIT) {
+      teardown(t("连接失败"));
+      return;
+    }
     current.attempt += 1;
     set({ status: "connecting", reconnectAttempt: current.attempt });
     window.clearTimeout(current.reconnectTimer);
@@ -348,6 +438,81 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
     }, reconnectDelay(current.attempt));
   };
 
+  const startWithSource = async (
+    quality: RemoteAudioQualityKey,
+    source: TicketSource,
+  ) => {
+    // A public listener changing quality stays in the same listening session.
+    const received = source.kind === "public" && engine?.source.kind === "public" &&
+      engine.source.slug === source.slug && engine.source.origin === source.origin ? engine.bytes : 0;
+    teardown();
+    set({ bytesReceived: received, serverBytes: 0 });
+    // Created inside the click so browsers allow it to play.
+    const { volume, muted } = get();
+    let output: Output;
+    try {
+      output = openOutput(volume, muted);
+    } catch {
+      const message = t("当前浏览器无法播放音频");
+      teardown(message);
+      throw new Error(message);
+    }
+    lastSource = source;
+    set({
+      status: "connecting",
+      quality,
+      error: undefined,
+      sessionId: undefined,
+      device: undefined,
+      startedAt: undefined,
+      reconnectAttempt: undefined,
+    });
+    const current: Engine = {
+      output,
+      quality,
+      source,
+      nextTime: 0,
+      bytes: received,
+      history: [[Date.now(), received]],
+      peak: 0,
+      attempt: 0,
+      stopping: false,
+      timer: window.setInterval(() => {
+        const now = Date.now();
+        current.history.push([now, current.bytes]);
+        while (
+          current.history.length > 1 &&
+          now - current.history[0][0] > BITRATE_WINDOW_MS
+        ) {
+          current.history.shift();
+        }
+        const [since, bytesThen] = current.history[0];
+        const seconds = (now - since) / 1000;
+        set({
+          bytesReceived: current.bytes,
+          bitrateKbps:
+            seconds > 0
+              ? ((current.bytes - bytesThen) * 8) / 1000 / seconds
+              : 0,
+          level: current.peak,
+        });
+        current.peak *= 0.4;
+      }, UI_REFRESH_MS),
+    };
+    engine = current;
+    void output.ready.catch(() => {
+      if (engine === current) teardown(t("当前浏览器无法播放音频"));
+    });
+    output.context.onstatechange = () => {
+      if (engine === current && document.visibilityState === "visible") {
+        resumeOutput(output);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    await connect(current);
+  };
+  restartPlayback = (quality) => startWithSource(quality, lastSource);
+
   return {
     status: "idle",
     bytesReceived: 0,
@@ -357,63 +522,10 @@ export const useRemoteAudioStore = create<RemoteAudioState>((set, get) => {
     volume: loadVolume(),
     muted: false,
 
-    start: async (quality) => {
-      teardown();
-      // Created inside the click so browsers allow it to play.
-      const { volume, muted } = get();
-      const output = openOutput(volume, muted);
-      set({
-        status: "connecting",
-        quality,
-        error: undefined,
-        sessionId: undefined,
-        device: undefined,
-        startedAt: undefined,
-        reconnectAttempt: undefined,
-        bytesReceived: 0,
-        serverBytes: 0,
-      });
-      const current: Engine = {
-        output,
-        quality,
-        nextTime: 0,
-        bytes: 0,
-        history: [],
-        peak: 0,
-        attempt: 0,
-        stopping: false,
-        timer: window.setInterval(() => {
-          const now = Date.now();
-          current.history.push([now, current.bytes]);
-          while (
-            current.history.length > 1 &&
-            now - current.history[0][0] > BITRATE_WINDOW_MS
-          ) {
-            current.history.shift();
-          }
-          const [since, bytesThen] = current.history[0];
-          const seconds = (now - since) / 1000;
-          set({
-            bytesReceived: current.bytes,
-            bitrateKbps:
-              seconds > 0
-                ? ((current.bytes - bytesThen) * 8) / 1000 / seconds
-                : 0,
-            level: current.peak,
-          });
-          current.peak *= 0.4;
-        }, UI_REFRESH_MS),
-      };
-      engine = current;
-      // The system may pause playback (call, screen lock); pick it up again.
-      output.context.onstatechange = () => {
-        if (engine === current && document.visibilityState === "visible") {
-          resumeOutput(output);
-        }
-      };
-      document.addEventListener("visibilitychange", onVisible);
-      await connect(current);
-    },
+    start: (quality) => startWithSource(quality, { kind: "admin" }),
+
+    startPublic: (slug, password, quality, origin = "") =>
+      startWithSource(quality, { kind: "public", slug, password, origin }),
 
     stop: () => teardown(),
 

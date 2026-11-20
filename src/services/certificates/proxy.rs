@@ -2,7 +2,7 @@
 //!
 //! Each public port gets one dual-stack (IPv4 + IPv6) TLS listener. The
 //! certificate is picked by SNI and the request is forwarded to the mapped
-//! local service over plain HTTP, including WebSocket/HTTP upgrades.
+//! HTTP or HTTPS upstream, including WebSocket/HTTP upgrades.
 
 use crate::services::ip_rules::IpRule;
 
@@ -23,6 +23,7 @@ use hyper::{
     service::service_fn,
     Request, Response, StatusCode, Version,
 };
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
     client::legacy::{connect::HttpConnector, Client},
     rt::{TokioExecutor, TokioIo},
@@ -40,11 +41,12 @@ use tokio_rustls::TlsAcceptor;
 
 type ProxyBody = BoxBody<Bytes, hyper::Error>;
 
-/// One `https://host:port` → `http://upstream_host:upstream_port` mapping.
+/// One public HTTPS address mapped to an HTTP or HTTPS upstream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProxyRoute {
     pub port: u16,
     pub host: String,
+    pub upstream_scheme: String,
     pub upstream_host: String,
     pub upstream_port: u16,
     /// Empty means every client IP is allowed.
@@ -69,6 +71,7 @@ pub struct ListenerStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Upstream {
+    scheme: String,
     host: String,
     port: u16,
     allowed_ips: Vec<IpRule>,
@@ -95,12 +98,19 @@ fn listeners() -> &'static tokio::sync::Mutex<HashMap<u16, Listener>> {
     LISTENERS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
 }
 
-fn upstream_client() -> &'static Client<HttpConnector, Incoming> {
-    static CLIENT: OnceLock<Client<HttpConnector, Incoming>> = OnceLock::new();
+fn upstream_client() -> &'static Client<HttpsConnector<HttpConnector>, Incoming> {
+    static CLIENT: OnceLock<Client<HttpsConnector<HttpConnector>, Incoming>> = OnceLock::new();
     CLIENT.get_or_init(|| {
         let mut connector = HttpConnector::new();
+        connector.enforce_http(false);
         connector.set_nodelay(true);
         connector.set_connect_timeout(Some(Duration::from_secs(10)));
+        let connector = HttpsConnectorBuilder::new()
+            .with_native_roots()
+            .expect("failed to load native TLS certificate roots")
+            .https_or_http()
+            .enable_http1()
+            .wrap_connector(connector);
         Client::builder(TokioExecutor::new()).build(connector)
     })
 }
@@ -173,6 +183,7 @@ pub async fn apply(routes: Vec<ProxyRoute>, certificates: &[ProxyCertificate]) -
         table_routes.insert(
             (route.port, host),
             Upstream {
+                scheme: route.upstream_scheme,
                 host: route.upstream_host,
                 port: route.upstream_port,
                 allowed_ips: route.allowed_ips,
@@ -460,7 +471,7 @@ async fn proxy_request(
     } else {
         format!("{}:{}", upstream.host, upstream.port)
     };
-    let Ok(uri) = format!("http://{upstream_authority}{path}").parse() else {
+    let Ok(uri) = format!("{}://{upstream_authority}{path}", upstream.scheme).parse() else {
         return Ok(text_response(StatusCode::BAD_REQUEST, "无效的请求路径"));
     };
     let original_host = parts.headers.get(header::HOST).cloned().or_else(|| {
@@ -503,7 +514,10 @@ async fn proxy_request(
             tracing::warn!(host, error = %error, "HTTPS proxy upstream request failed");
             return Ok(text_response(
                 StatusCode::BAD_GATEWAY,
-                &format!("无法连接本地服务 {upstream_authority}"),
+                &format!(
+                    "无法连接上游服务 {}://{upstream_authority}",
+                    upstream.scheme
+                ),
             ));
         }
     };
@@ -562,6 +576,7 @@ mod tests {
         table.routes.insert(
             (port, host.to_string()),
             Upstream {
+                scheme: "http".to_string(),
                 host: "127.0.0.1".to_string(),
                 port: upstream_port,
                 allowed_ips: Vec::new(),

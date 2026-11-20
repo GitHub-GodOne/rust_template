@@ -800,8 +800,18 @@ fn static_hosting_routes(routes: Routes) -> Routes {
 
 /// 远程音频: listening to this machine's sound, with traffic per session.
 fn remote_audio_routes(routes: Routes) -> Routes {
+    // Only the anonymous metadata and ticket APIs can be read by other sites.
+    // Neither endpoint uses cookies or admin credentials.
+    let public_radio_cors = tower_http::cors::CorsLayer::new()
+        .allow_origin(tower_http::cors::Any)
+        .allow_methods([axum::http::Method::GET, axum::http::Method::POST])
+        .allow_headers([axum::http::header::CONTENT_TYPE]);
     routes
         .add("/api/admin/remote-audio/status", get(remote_audio::status))
+        .add(
+            "/api/admin/remote-audio/public-settings",
+            get(remote_audio::public_settings).put(remote_audio::update_public_settings),
+        )
         .add(
             "/api/admin/remote-audio/tickets",
             post(remote_audio::create_ticket),
@@ -813,6 +823,18 @@ fn remote_audio_routes(routes: Routes) -> Routes {
         .add(
             "/api/admin/remote-audio/ws/{ticket}",
             get(remote_audio::listen),
+        )
+        .add(
+            "/api/public/remote-audio/ws/{ticket}",
+            get(remote_audio::listen),
+        )
+        .add(
+            "/api/public/remote-audio/{slug}",
+            get(remote_audio::public_page).layer(public_radio_cors.clone()),
+        )
+        .add(
+            "/api/public/remote-audio/{slug}/tickets",
+            post(remote_audio::create_public_ticket).layer(public_radio_cors),
         )
 }
 

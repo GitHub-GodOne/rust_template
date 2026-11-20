@@ -21,6 +21,30 @@ export type RemoteAudioStatus = {
   default_quality: RemoteAudioQualityKey;
 };
 
+export type PublicRadioStation = { name: string; url: string };
+
+export type RemoteAudioPublicSettings = {
+  enabled: boolean;
+  slug: string;
+  title: string;
+  subtitle: string;
+  default_quality: RemoteAudioQualityKey;
+  has_password: boolean;
+  public_path: string;
+  stations?: PublicRadioStation[];
+};
+
+export type SaveRemoteAudioPublicSettings = {
+  enabled: boolean;
+  slug: string;
+  title: string;
+  subtitle: string;
+  default_quality: RemoteAudioQualityKey;
+  password?: string;
+  clear_password?: boolean;
+  stations?: PublicRadioStation[];
+};
+
 export type RemoteAudioSessionStatus = "live" | "ended" | "failed";
 
 export type RemoteAudioSession = {
@@ -87,6 +111,23 @@ export const REMOTE_AUDIO_SESSIONS_KEY = "admin-remote-audio-sessions";
 export async function fetchRemoteAudioStatus() {
   const response = await apiClient.get<ApiResponse<RemoteAudioStatus>>(
     "/admin/remote-audio/status",
+  );
+  return unwrap(response.data);
+}
+
+export async function fetchRemoteAudioPublicSettings() {
+  const response = await apiClient.get<ApiResponse<RemoteAudioPublicSettings>>(
+    "/admin/remote-audio/public-settings",
+  );
+  return unwrap(response.data);
+}
+
+export async function updateRemoteAudioPublicSettings(
+  payload: SaveRemoteAudioPublicSettings,
+) {
+  const response = await apiClient.put<ApiResponse<RemoteAudioPublicSettings>>(
+    "/admin/remote-audio/public-settings",
+    payload,
   );
   return unwrap(response.data);
 }

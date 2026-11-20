@@ -75,9 +75,15 @@ import "./certificates.css";
 import { t } from "../../../i18n";
 
 type MappingFormValues = Required<
-  Pick<SaveDomainMappingParams, "domain" | "mode" | "upstream_port">
+  Pick<
+    SaveDomainMappingParams,
+    "domain" | "mode" | "upstream_scheme" | "upstream_port"
+  >
 > &
-  Omit<SaveDomainMappingParams, "domain" | "mode" | "upstream_port"> & {
+  Omit<
+    SaveDomainMappingParams,
+    "domain" | "mode" | "upstream_scheme" | "upstream_port"
+  > & {
     allowed_ips_text: string;
   };
 
@@ -120,6 +126,7 @@ const defaultMapping: MappingFormValues = {
   name: "",
   domain: "",
   mode: "direct",
+  upstream_scheme: "http",
   upstream_host: "127.0.0.1",
   upstream_port: 3000,
   public_port: 443,
@@ -152,6 +159,7 @@ function MappingDialog({
   const mode = Form.useWatch("mode", form) ?? "direct";
   const domain = Form.useWatch("domain", form) ?? "";
   const publicPort = Form.useWatch("public_port", form);
+  const upstreamScheme = Form.useWatch("upstream_scheme", form) ?? "http";
   const upstreamHost = Form.useWatch("upstream_host", form);
   const upstreamPort = Form.useWatch("upstream_port", form);
   const ipv4Mode = Form.useWatch("ipv4_mode", form);
@@ -257,18 +265,31 @@ function MappingDialog({
             <Input placeholder={t("默认使用域名")} />
           </Form.Item>
         </div>
-        <div className="cert-form-grid">
+        <div className="cert-upstream-grid">
+          <Form.Item name="upstream_scheme" label={t("上游协议")}>
+            <Select
+              options={[
+                { value: "http", label: "HTTP" },
+                { value: "https", label: "HTTPS" },
+              ]}
+            />
+          </Form.Item>
           <Form.Item
             name="upstream_host"
-            label={t("本地服务地址")}
-            rules={[{ required: true, message: t("请输入本地服务地址") }]}
+            label={t("上游服务地址")}
+            rules={[{ required: true, message: t("请输入上游服务地址") }]}
+            extra={t("支持可访问的本机、局域网或公网 IP/域名")}
           >
-            <Input placeholder="127.0.0.1" />
+            <Input
+              placeholder={
+                upstreamScheme === "https" ? "api.example.com" : "192.168.1.20"
+              }
+            />
           </Form.Item>
           <Form.Item
             name="upstream_port"
-            label={t("本地服务端口")}
-            rules={[{ required: true, message: t("请输入本地服务端口") }]}
+            label={t("上游服务端口")}
+            rules={[{ required: true, message: t("请输入上游服务端口") }]}
           >
             <InputNumber min={1} max={65535} className="full-width" />
           </Form.Item>
@@ -385,7 +406,9 @@ function MappingDialog({
           <GlobalOutlined />
           <code>{previewUrl(domain, mode, publicPort)}</code>
           <span aria-hidden="true">→</span>
-          <code>{upstreamLabel(upstreamHost, upstreamPort)}</code>
+          <code>
+            {upstreamLabel(upstreamScheme, upstreamHost, upstreamPort)}
+          </code>
         </div>
       </Form>
     </Modal>
@@ -830,7 +853,11 @@ export function CertificatesPage() {
       key: "upstream",
       render: (_, mapping) => (
         <code className="cert-code">
-          {upstreamLabel(mapping.upstream_host, mapping.upstream_port)}
+          {upstreamLabel(
+            mapping.upstream_scheme,
+            mapping.upstream_host,
+            mapping.upstream_port,
+          )}
         </code>
       ),
     },

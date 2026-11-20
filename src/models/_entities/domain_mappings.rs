@@ -11,6 +11,7 @@ pub struct Model {
     #[sea_orm(unique)]
     pub domain: String,
     pub mode: String,
+    pub upstream_scheme: String,
     pub upstream_host: String,
     pub upstream_port: i32,
     pub public_port: i32,
