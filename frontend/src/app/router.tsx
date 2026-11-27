@@ -10,6 +10,7 @@ import { LoginPage } from "../pages/auth/LoginPage";
 import { HomePage } from "../pages/home/HomePage";
 import { ProfilePage } from "../pages/profile/ProfilePage";
 import { PublicRemoteAudioPage } from "../pages/public-audio/PublicRemoteAudioPage";
+import { PublicMusicRadio } from "../pages/public-audio/PublicMusicRadio";
 import { SetupPage } from "../pages/setup/SetupPage";
 import { AiImagesPage } from "../pages/system/ai-images/AiImagesPage";
 import { ApiKeysPage } from "../pages/system/api-keys/ApiKeysPage";
@@ -212,6 +213,7 @@ export function AppRouter() {
         <Route path="/setup" element={<SetupPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/radio/:slug" element={<PublicRemoteAudioPage />} />
+        <Route path="/radio/music/:slug" element={<PublicMusicRadio />} />
         <Route
           path="/admin"
           element={

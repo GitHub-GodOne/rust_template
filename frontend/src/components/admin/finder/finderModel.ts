@@ -73,6 +73,17 @@ const CODE = new Set([
 ]);
 const TEXT = new Set(["txt", "md", "markdown", "log", "ini", "conf", "env"]);
 
+export function filesFromDrop(transfer: DataTransfer): File[] {
+  // Read synchronously during drop. Some sources expose a partial FileList.
+  const files = Array.from(transfer.files);
+  const items = Array.from(transfer.items ?? []).filter((item) => item.kind === "file");
+  if (files.length >= items.length) return files;
+  const fromItems = items
+    .map((item) => item.getAsFile())
+    .filter((file): file is File => file !== null);
+  return fromItems.length > files.length ? fromItems : files;
+}
+
 export function extensionOf(name: string) {
   const index = name.lastIndexOf(".");
   return index > 0 ? name.slice(index + 1).toLowerCase() : "";

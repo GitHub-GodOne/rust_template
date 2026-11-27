@@ -24,7 +24,8 @@ const FONT_FAMILY =
 
 const queryClient = new QueryClient({
   queryCache: new QueryCache({
-    onError: (error) => {
+    onError: (error, query) => {
+      if (query.meta?.inlineError) return;
       void message.error({
         key: "query-error",
         content: error.message || t("数据加载失败，请重试"),

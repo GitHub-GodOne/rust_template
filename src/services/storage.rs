@@ -2,6 +2,7 @@
 
 use std::{
     fs, io,
+    io::Write,
     ops::Range,
     path::{Component, Path, PathBuf},
 };
@@ -12,11 +13,12 @@ use futures_util::{
     StreamExt, TryStreamExt,
 };
 use object_store::{
-    aws::AmazonS3Builder, path::Path as ObjectPath, GetOptions, GetRange, MultipartUpload,
-    ObjectStore, PutPayload,
+    aws::{AmazonS3, AmazonS3Builder, S3ConditionalPut},
+    path::Path as ObjectPath,
+    GetOptions, GetRange, MultipartUpload, ObjectStore, PutMode, PutPayload,
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::{
     errors::{ApiError, ApiResult},
@@ -374,6 +376,91 @@ fn put_local(bucket: &storage_buckets::Model, object_key: &str, bytes: &[u8]) ->
     fs::write(path, bytes).map_err(|_| ApiError::internal("failed to save uploaded file"))
 }
 
+pub(crate) fn put_new_local_object(
+    bucket: &storage_buckets::Model,
+    prefix: Option<&str>,
+    filename: &str,
+    bytes: &[u8],
+) -> ApiResult<StoredObject> {
+    let prefix = normalize_prefix(prefix)?;
+    let key = join_key(prefix.as_deref(), filename);
+    let root = local_root(bucket)?;
+    let path = local_path(bucket, &key)?;
+    let parent = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Check the nearest existing directory before creating more directories.
+    if root.exists() {
+        ensure_within_local_root(
+            bucket,
+            parent
+                .ancestors()
+                .find(|path| path.exists())
+                .unwrap_or(parent),
+        )?;
+    }
+    fs::create_dir_all(parent)
+        .map_err(|_| ApiError::internal("failed to prepare upload storage"))?;
+    ensure_within_local_root(bucket, parent)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                ApiError::bad_request("目标位置已存在同名文件")
+            } else {
+                ApiError::internal("failed to create local file")
+            }
+        })?;
+    if file.write_all(bytes).is_err() {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(ApiError::internal("failed to save uploaded file"));
+    }
+    Ok(StoredObject {
+        object_key: key,
+        bucket: bucket.bucket.clone(),
+        prefix,
+        etag: None,
+        url: String::new(),
+    })
+}
+
+pub(crate) fn existing_local_file(
+    bucket: &storage_buckets::Model,
+    key: &str,
+) -> ApiResult<PathBuf> {
+    // A browser supplies a relative key, never a disk path or an NTFS stream.
+    if key.is_empty()
+        || key.contains(['\\', ':'])
+        || key.chars().any(char::is_control)
+        || key.split('/').any(|part| {
+            part.is_empty()
+                || matches!(part, "." | "..")
+                || (cfg!(windows) && part.ends_with(['.', ' ']))
+        })
+    {
+        return Err(ApiError::bad_request("invalid object key"));
+    }
+    let path = ensure_within_local_root(bucket, &local_path(bucket, key)?)?;
+    if !path.is_file() {
+        return Err(ApiError::not_found("file content not found"));
+    }
+    Ok(path)
+}
+
+fn ensure_within_local_root(bucket: &storage_buckets::Model, path: &Path) -> ApiResult<PathBuf> {
+    let root = fs::canonicalize(local_root(bucket)?)
+        .map_err(|_| ApiError::not_found("local storage is unavailable"))?;
+    let path = fs::canonicalize(path).map_err(|_| ApiError::not_found("file content not found"))?;
+    if !path.starts_with(root) {
+        return Err(ApiError::forbidden("file is outside local storage"));
+    }
+    Ok(path)
+}
+
 fn put_local_parts(
     bucket: &storage_buckets::Model,
     object_key: &str,
@@ -426,10 +513,18 @@ fn rename_local(
 ) -> ApiResult<()> {
     let source = local_path(bucket, source_key)?;
     let target = local_path(bucket, target_key)?;
-    if target.exists() {
+    ensure_within_local_root(bucket, &source)?;
+    if fs::symlink_metadata(&target).is_ok() {
         return Err(ApiError::bad_request("target object already exists"));
     }
     if let Some(parent) = target.parent() {
+        ensure_within_local_root(
+            bucket,
+            parent
+                .ancestors()
+                .find(|path| path.exists())
+                .unwrap_or(parent),
+        )?;
         fs::create_dir_all(parent)
             .map_err(|_| ApiError::internal("failed to prepare upload storage"))?;
     }
@@ -477,10 +572,10 @@ fn list_local(
     prefix: Option<&str>,
 ) -> ApiResult<StorageBrowserRecord> {
     let root = local_root(bucket)?;
-    let dir = match prefix {
-        Some(prefix) => root.join(prefix),
-        None => root,
-    };
+    let dir = prefix.map_or_else(|| Ok(root), |prefix| local_path(bucket, prefix))?;
+    if dir.exists() {
+        ensure_within_local_root(bucket, &dir)?;
+    }
     let mut prefixes = Vec::new();
     let mut objects = Vec::new();
     let entries = match fs::read_dir(&dir) {
@@ -493,6 +588,13 @@ fn list_local(
 
     for entry in entries {
         let entry = entry.map_err(|_| ApiError::internal("failed to list local storage"))?;
+        if entry
+            .file_type()
+            .map_err(|_| ApiError::internal("failed to read local file metadata"))?
+            .is_symlink()
+        {
+            continue;
+        }
         let metadata = entry
             .metadata()
             .map_err(|_| ApiError::internal("failed to read local file metadata"))?;
@@ -532,10 +634,61 @@ async fn put_s3(
 ) -> ApiResult<()> {
     let store = s3_store(profile, bucket)?;
     store
-        .put(&ObjectPath::from(object_key), PutPayload::from(bytes))
+        .put(&s3_key(object_key)?, PutPayload::from(bytes))
         .await
         .map_err(|_| ApiError::internal("failed to save object to s3-compatible storage"))?;
     Ok(())
+}
+
+// Path::from escapes Unicode and punctuation into the key itself. The S3
+// client already handles URL encoding when signing the HTTP request.
+fn s3_key(key: &str) -> ApiResult<ObjectPath> {
+    ObjectPath::parse(key).map_err(|_| ApiError::bad_request("invalid object key"))
+}
+
+fn remote_error(error: &object_store::Error) -> ApiError {
+    match error {
+        object_store::Error::AlreadyExists { .. } | object_store::Error::Precondition { .. } => {
+            ApiError::bad_request("目标位置已存在同名文件")
+        }
+        object_store::Error::NotFound { .. } => ApiError::not_found("远程文件不存在"),
+        _ => {
+            tracing::warn!(%error, "remote object operation failed");
+            ApiError::internal("远程存储操作失败，请检查连接和存储权限")
+        }
+    }
+}
+
+async fn create_s3(store: &AmazonS3, key: &ObjectPath, bytes: PutPayload) -> ApiResult<()> {
+    store
+        .put_opts(key, bytes, PutMode::Create.into())
+        .await
+        .map_err(|error| remote_error(&error))?;
+    Ok(())
+}
+
+pub async fn put_new_remote_object(
+    profile: &storage_profiles::Model,
+    bucket: &storage_buckets::Model,
+    prefix: Option<&str>,
+    filename: &str,
+    bytes: Vec<u8>,
+) -> ApiResult<StoredObject> {
+    let prefix = normalize_prefix(prefix)?;
+    let object_key = join_key(prefix.as_deref(), filename);
+    create_s3(
+        &s3_store(profile, bucket)?,
+        &s3_key(&object_key)?,
+        bytes.into(),
+    )
+    .await?;
+    Ok(StoredObject {
+        url: public_url(profile, bucket, &object_key),
+        object_key,
+        bucket: bucket.bucket.clone(),
+        prefix,
+        etag: None,
+    })
 }
 
 async fn put_s3_parts(
@@ -546,7 +699,7 @@ async fn put_s3_parts(
 ) -> ApiResult<()> {
     let store = s3_store(profile, bucket)?;
     let mut upload = store
-        .put_multipart(&ObjectPath::from(object_key))
+        .put_multipart(&s3_key(object_key)?)
         .await
         .map_err(|_| ApiError::internal("failed to start multipart upload"))?;
     for part in parts {
@@ -569,23 +722,159 @@ async fn put_s3_files(
     part_paths: &[PathBuf],
 ) -> ApiResult<()> {
     let store = s3_store(profile, bucket)?;
-    let mut upload = store
-        .put_multipart(&ObjectPath::from(object_key))
-        .await
-        .map_err(|_| ApiError::internal("failed to start multipart upload"))?;
-    for part_path in part_paths {
-        let part = fs::read(part_path)
-            .map_err(|_| ApiError::bad_request("upload task chunk is missing"))?;
-        upload
-            .put_part(PutPayload::from(part))
+    let key = s3_key(object_key)?;
+    if let [single] = part_paths {
+        if tokio::fs::metadata(single)
             .await
-            .map_err(|_| ApiError::internal("failed to save multipart upload chunk"))?;
+            .is_ok_and(|meta| meta.len() <= 8 * 1024 * 1024)
+        {
+            let bytes = tokio::fs::read(single)
+                .await
+                .map_err(|_| ApiError::bad_request("upload task chunk is missing"))?;
+            return create_s3(&store, &key, bytes.into()).await;
+        }
     }
-    upload
-        .complete()
+    // Reserve the destination before starting a multipart write. Concurrent
+    // uploads and unmanaged objects in the same bucket must never be replaced.
+    create_s3(&store, &key, PutPayload::default()).await?;
+    let result = write_s3_files(&store, &key, part_paths).await;
+    if result.is_err() {
+        remove_reserved(&store, &key).await;
+    }
+    result
+}
+
+async fn remove_reserved(store: &AmazonS3, key: &ObjectPath) {
+    if let Err(error) = store.delete(key).await {
+        tracing::error!(%error, %key, "failed to clean up reserved object");
+    }
+}
+
+async fn write_s3_files(store: &AmazonS3, key: &ObjectPath, paths: &[PathBuf]) -> ApiResult<()> {
+    let mut upload = store
+        .put_multipart(key)
         .await
-        .map_err(|_| ApiError::internal("failed to complete multipart upload"))?;
+        .map_err(|e| remote_error(&e))?;
+    let result = async {
+        // Assemble legal multipart sizes regardless of the browser's chunk size.
+        const PART_SIZE: usize = 8 * 1024 * 1024;
+        let mut part = Vec::new();
+        for path in paths {
+            let mut file = tokio::fs::File::open(path)
+                .await
+                .map_err(|_| ApiError::bad_request("upload file is missing"))?;
+            loop {
+                let remaining = (PART_SIZE - part.len()) as u64;
+                let read = (&mut file)
+                    .take(remaining)
+                    .read_to_end(&mut part)
+                    .await
+                    .map_err(|_| ApiError::internal("failed to read upload file"))?;
+                if part.len() == PART_SIZE {
+                    upload
+                        .put_part(std::mem::take(&mut part).into())
+                        .await
+                        .map_err(|e| remote_error(&e))?;
+                }
+                if read == 0 {
+                    break;
+                }
+            }
+        }
+        if !part.is_empty() {
+            upload
+                .put_part(part.into())
+                .await
+                .map_err(|e| remote_error(&e))?;
+        }
+        upload.complete().await.map_err(|e| remote_error(&e))?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = upload.abort().await;
+    }
+    result
+}
+
+pub async fn archive_remote_object(
+    profile: &storage_profiles::Model,
+    bucket: &storage_buckets::Model,
+    key: &str,
+    path: &Path,
+) -> ApiResult<()> {
+    let store = s3_store(profile, bucket)?;
+    let source = s3_key(key)?;
+    let mut stream = store
+        .get(&source)
+        .await
+        .map_err(|e| remote_error(&e))?
+        .into_stream();
+    let mut archive = tokio::fs::File::create_new(path)
+        .await
+        .map_err(|_| ApiError::internal("无法创建回收站文件"))?;
+    while let Some(chunk) = stream.try_next().await.map_err(|e| remote_error(&e))? {
+        archive
+            .write_all(&chunk)
+            .await
+            .map_err(|_| ApiError::internal("无法写入回收站文件，请检查磁盘空间"))?;
+    }
+    archive
+        .sync_all()
+        .await
+        .map_err(|_| ApiError::internal("无法保存回收站文件"))?;
     Ok(())
+}
+
+pub async fn restore_remote_object(
+    profile: &storage_profiles::Model,
+    bucket: &storage_buckets::Model,
+    key: &str,
+    archive: &Path,
+) -> ApiResult<()> {
+    put_s3_files(profile, bucket, key, &[archive.to_owned()]).await
+}
+
+/// Old soft deletions left the key available to external writers. Only purge
+/// bytes that still match the object captured in that material's record.
+pub async fn purge_legacy_remote_object(
+    profile: &storage_profiles::Model,
+    bucket: &storage_buckets::Model,
+    file: &crate::models::_entities::upload_files::Model,
+) -> ApiResult<()> {
+    use sha2::{Digest, Sha256};
+
+    let store = s3_store(profile, bucket)?;
+    let key = s3_key(&file.object_key)?;
+    let meta = match store.head(&key).await {
+        Ok(meta) => meta,
+        Err(object_store::Error::NotFound { .. }) => return Ok(()),
+        Err(error) => return Err(remote_error(&error)),
+    };
+    let matches = if i64::try_from(meta.size).ok() != Some(file.size_bytes) {
+        false
+    } else if let Some(etag) = file.etag.as_ref() {
+        meta.e_tag.as_ref() == Some(etag)
+    } else if file.sha256.is_empty() {
+        false
+    } else {
+        let mut hasher = Sha256::new();
+        let mut stream = store
+            .get(&key)
+            .await
+            .map_err(|e| remote_error(&e))?
+            .into_stream();
+        while let Some(chunk) = stream.try_next().await.map_err(|e| remote_error(&e))? {
+            hasher.update(chunk);
+        }
+        hex::encode(hasher.finalize()) == file.sha256
+    };
+    if !matches {
+        return Err(ApiError::bad_request(
+            "远程文件与删除记录不符，已保留当前对象",
+        ));
+    }
+    store.delete(&key).await.map_err(|e| remote_error(&e))
 }
 
 async fn get_s3(
@@ -595,7 +884,7 @@ async fn get_s3(
 ) -> ApiResult<Vec<u8>> {
     let store = s3_store(profile, bucket)?;
     let bytes = store
-        .get(&ObjectPath::from(object_key))
+        .get(&s3_key(object_key)?)
         .await
         .map_err(|_| ApiError::bad_request("file content not found"))?
         .bytes()
@@ -613,7 +902,7 @@ async fn stream_s3(
     let store = s3_store(profile, bucket)?;
     let result = store
         .get_opts(
-            &ObjectPath::from(object_key),
+            &s3_key(object_key)?,
             GetOptions {
                 range: range.map(GetRange::Bounded),
                 ..GetOptions::default()
@@ -641,9 +930,24 @@ async fn rename_s3(
     source_key: &str,
     target_key: &str,
 ) -> ApiResult<()> {
-    let bytes = get_s3(profile, bucket, source_key).await?;
-    put_s3(profile, bucket, target_key, bytes).await?;
-    delete_s3(profile, bucket, source_key).await
+    let store = s3_store(profile, bucket)?;
+    let source = s3_key(source_key)?;
+    let target = s3_key(target_key)?;
+    if source == target {
+        return Ok(());
+    }
+    create_s3(&store, &target, PutPayload::default()).await?;
+    if let Err(error) = store.copy(&source, &target).await {
+        remove_reserved(&store, &target).await;
+        return Err(remote_error(&error));
+    }
+    if let Err(error) = store.delete(&source).await {
+        if store.head(&source).await.is_ok() {
+            remove_reserved(&store, &target).await;
+        }
+        return Err(remote_error(&error));
+    }
+    Ok(())
 }
 
 async fn delete_s3(
@@ -653,7 +957,7 @@ async fn delete_s3(
 ) -> ApiResult<()> {
     let store = s3_store(profile, bucket)?;
     store
-        .delete(&ObjectPath::from(object_key))
+        .delete(&s3_key(object_key)?)
         .await
         .map_err(|_| ApiError::internal("failed to delete s3-compatible object"))
 }
@@ -673,9 +977,9 @@ async fn metadata_s3(
 ) -> ApiResult<ObjectMetadata> {
     let store = s3_store(profile, bucket)?;
     let metadata = store
-        .head(&ObjectPath::from(object_key))
+        .head(&s3_key(object_key)?)
         .await
-        .map_err(|_| ApiError::bad_request("file content not found"))?;
+        .map_err(|e| remote_error(&e))?;
     Ok(ObjectMetadata {
         size_bytes: i64::try_from(metadata.size).unwrap_or(i64::MAX),
         updated_at: Some(metadata.last_modified.to_rfc3339()),
@@ -690,7 +994,7 @@ async fn list_s3(
     prefix: Option<&str>,
 ) -> ApiResult<StorageBrowserRecord> {
     let store = s3_store(profile, bucket)?;
-    let prefix_path = ObjectPath::from(prefix.unwrap_or_default());
+    let prefix_path = s3_key(prefix.unwrap_or_default())?;
     let result = store
         .list_with_delimiter(Some(&prefix_path))
         .await
@@ -752,6 +1056,7 @@ fn s3_store(
     let region = profile.region.as_deref().unwrap_or("auto");
 
     AmazonS3Builder::new()
+        .with_conditional_put(S3ConditionalPut::ETagMatch)
         .with_endpoint(endpoint)
         .with_bucket_name(&bucket.bucket)
         .with_region(region)
@@ -809,5 +1114,11 @@ fn public_url(
     else {
         return String::new();
     };
+    if let Ok(mut url) = url::Url::parse(base) {
+        if let Ok(mut segments) = url.path_segments_mut() {
+            segments.pop_if_empty().extend(object_key.split('/'));
+        }
+        return url.into();
+    }
     format!("{}/{}", base.trim_end_matches('/'), object_key)
 }

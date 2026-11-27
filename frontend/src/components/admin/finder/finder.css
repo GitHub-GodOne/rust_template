@@ -640,31 +640,6 @@
 	flex-direction: column;
 }
 
-.finder-drop .ant-upload-wrapper,
-.finder-drop .ant-upload-drag,
-.finder-drop .ant-upload-drag .ant-upload-btn,
-.finder-drop .ant-upload-drag-container {
-	display: flex !important;
-	min-height: 0;
-	height: 100%;
-	flex: 1 1 auto;
-	flex-direction: column;
-}
-
-.finder-drop .ant-upload-drag {
-	position: relative;
-	text-align: left;
-	background: transparent !important;
-	border: 0 !important;
-	border-radius: 0 !important;
-	cursor: default !important;
-}
-
-.finder-drop .ant-upload-drag .ant-upload-btn {
-	padding: 0 !important;
-}
-
-.finder-drop .ant-upload-drag-hover::after,
 .finder-drop.is-dragging::after {
 	position: absolute;
 	inset: 8px;
@@ -674,7 +649,7 @@
 	color: var(--finder-accent);
 	font-size: 14px;
 	font-weight: 600;
-	content: "松开即可上传到当前文件夹";
+	content: attr(data-drop-hint);
 	pointer-events: none;
 	background: rgba(193, 95, 60, 0.06);
 	border: 2px dashed rgba(193, 95, 60, 0.55);
@@ -872,13 +847,6 @@
 	padding: 2px 8px;
 	font-size: 12px;
 	white-space: normal;
-}
-
-/* The upload label fills the whole menu row so any click opens the picker. */
-.finder-menu-upload {
-	display: block;
-	margin: -5px -12px;
-	padding: 5px 12px;
 }
 
 @media (max-width: 768px) {

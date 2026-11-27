@@ -5,6 +5,7 @@ import type {
 } from "./admin/remoteAudio";
 import { type ApiResponse, unwrap } from "./auth";
 import { locale, t } from "../i18n";
+import type { MusicTrack } from "./admin/musicRadio";
 
 export type PublicRemoteAudioPage = {
   title: string;
@@ -15,6 +16,7 @@ export type PublicRemoteAudioPage = {
   qualities: RemoteAudioQuality[];
   default_quality: RemoteAudioQualityKey;
   stations?: PublicRadioStation[];
+  default_station_url?: string;
 };
 
 const BASE = "/api/public/remote-audio";
@@ -22,12 +24,30 @@ const BASE = "/api/public/remote-audio";
 export function parsePublicRadioUrl(raw: string) {
   try {
     const url = new URL(raw);
-    const match = /^\/radio\/([a-z0-9][a-z0-9_-]{1,63})\/?$/i.exec(url.pathname);
+    const match = /^\/radio\/(music\/)?([a-z0-9][a-z0-9_-]{1,63})\/?$/i.exec(url.pathname);
     if (!match || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return;
-    return { origin: url.origin, slug: match[1].toLowerCase() };
+    return { origin: url.origin, slug: match[2].toLowerCase(), music: Boolean(match[1]) };
   } catch {
     return;
   }
+}
+
+export type PublicMusicInfo = { title: string; requires_password: boolean };
+export type MusicBroadcast = {
+  title: string;
+  track: MusicTrack;
+  offset_ms: number;
+  remaining_ms: number;
+  stream_path: string;
+  token: string;
+};
+
+export function fetchPublicMusicInfo(slug: string, origin = "") {
+  return publicRequest<PublicMusicInfo>(origin, `/music/${encodeURIComponent(slug)}`);
+}
+
+export function tuneMusicStation(slug: string, origin: string, password: string, token?: string) {
+  return publicRequest<MusicBroadcast>(origin, `/music/${encodeURIComponent(slug)}/tune${token ? `?token=${encodeURIComponent(token)}` : ""}`, token ? undefined : { password });
 }
 
 async function publicRequest<T>(origin: string, path: string, body?: object) {

@@ -11,7 +11,7 @@ use futures_util::TryStreamExt;
 use loco_rs::prelude::*;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, IntoActiveModel, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, Set,
+    QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -137,6 +137,13 @@ impl UploadQueryParams {
 pub struct UploadBrowserParams {
     pub storage_bucket_id: Option<i32>,
     pub prefix: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LocalContentParams {
+    storage_bucket_id: i32,
+    object_key: String,
+    download: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -379,8 +386,6 @@ pub async fn create_task(
     }
     let extension = file_extension(&params.original_name);
     ensure_allowed_extension(&ctx, extension.as_deref()).await?;
-    let safe_name = sanitize_filename(&params.original_name);
-    let filename = format!("{}-{safe_name}", Uuid::new_v4());
     let prefix = if let Some(prefix) = params.prefix.as_deref() {
         storage::normalize_prefix(Some(prefix))?
     } else {
@@ -389,6 +394,15 @@ pub async fn create_task(
     let original_name = params.original_name.clone();
     let (profile, bucket) =
         storage_profiles::resolve_bucket(&ctx, &user, Some(params.storage_bucket_id)).await?;
+    let filename = if profile.provider == "s3_compatible" {
+        remote_filename(&params.original_name)?.to_owned()
+    } else {
+        format!(
+            "{}-{}",
+            Uuid::new_v4(),
+            sanitize_filename(&params.original_name)
+        )
+    };
     let object_key = join_object_key(prefix.as_deref(), &filename);
     let task = upload_tasks::ActiveModel {
         storage: Set(profile.provider),
@@ -510,10 +524,23 @@ pub async fn complete_task(
         return Err(ApiError::bad_request("upload task chunks are incomplete"));
     }
 
-    let mut active = task.into_active_model();
-    active.status = Set("importing".to_string());
-    active.error_message = Set(None);
-    let task = active.update(&ctx.db).await?;
+    let claimed = upload_tasks::Entity::update_many()
+        .col_expr(
+            upload_tasks::Column::Status,
+            sea_orm::sea_query::Expr::value("importing"),
+        )
+        .col_expr(
+            upload_tasks::Column::ErrorMessage,
+            sea_orm::sea_query::Expr::value(None::<String>),
+        )
+        .filter(upload_tasks::Column::Id.eq(id))
+        .filter(upload_tasks::Column::Status.is_not_in(["importing", "completed"]))
+        .exec(&ctx.db)
+        .await?;
+    let task = find_task(&ctx, &user, id).await?;
+    if claimed.rows_affected == 0 && task.status == "completed" {
+        return Ok(responses::ok(UploadTaskRecord::from(task)));
+    }
     record_upload_log(
         &ctx,
         &user,
@@ -650,7 +677,7 @@ pub async fn create(
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:upload:create").await?;
     let payload = read_upload_payload(&ctx, multipart).await?;
-    let upload = store_upload(&ctx, &user, payload).await?;
+    let upload = store_upload(&ctx, &user, payload, UploadNaming::Library).await?;
     record_upload_log(
         &ctx,
         &user,
@@ -680,7 +707,7 @@ pub async fn file_api_create(
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:upload:create").await?;
     let payload = read_upload_payload(&ctx, multipart).await?;
-    let upload = store_upload(&ctx, &user, payload).await?;
+    let upload = store_upload(&ctx, &user, payload, UploadNaming::Generated).await?;
     let record = file_api_upload_record(&ctx, &headers, &upload)?;
     record_upload_log_at(
         &ctx,
@@ -718,6 +745,7 @@ pub(crate) async fn store_file_api_bytes(
                 bytes: params.bytes,
             }),
         },
+        UploadNaming::Generated,
     )
     .await?;
     file_api_upload_record(ctx, headers, &upload)
@@ -779,6 +807,7 @@ pub async fn import_object(
     validate_visibility(params.visibility.as_deref())?;
     let object_key = storage::normalize_object_key(&params.object_key)?;
     if upload_files::Entity::find()
+        .filter(upload_files::Column::Status.eq("active"))
         .filter(upload_files::Column::StorageBucketId.eq(params.storage_bucket_id))
         .filter(upload_files::Column::ObjectKey.eq(&object_key))
         .one(&ctx.db)
@@ -805,7 +834,7 @@ pub async fn import_object(
         },
     )
     .await?;
-    let file = ensure_access_url(&ctx, file).await?;
+    let file = ensure_access_url(&ctx.db, file).await?;
     record_upload_log(
         &ctx,
         &user,
@@ -854,6 +883,7 @@ pub async fn import_objects(
                 continue;
             }
             if upload_files::Entity::find()
+                .filter(upload_files::Column::Status.eq("active"))
                 .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
                 .filter(upload_files::Column::ObjectKey.eq(&object.key))
                 .one(&ctx.db)
@@ -881,7 +911,7 @@ pub async fn import_objects(
             {
                 Ok(file) => {
                     imported += 1;
-                    items.push(UploadRecord::from(ensure_access_url(&ctx, file).await?));
+                    items.push(UploadRecord::from(ensure_access_url(&ctx.db, file).await?));
                 }
                 Err(_) => skipped += 1,
             }
@@ -977,6 +1007,7 @@ pub async fn create_file(
                 bytes: params.content.into_bytes(),
             }),
         },
+        UploadNaming::Exact,
     )
     .await?;
     record_upload_log(
@@ -1008,38 +1039,33 @@ pub async fn rename(
     Json(params): Json<RenameUploadParams>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:upload:update").await?;
-    let original_name = params.original_name.trim();
+    let original_name = params.original_name.as_str();
     if original_name.is_empty() {
         return Err(ApiError::bad_request("file name is required"));
     }
-    let file = find_file(&ctx, id).await?;
-    if file.status != "active" {
-        return Err(ApiError::bad_request("file is not active"));
-    }
     let extension = file_extension(original_name);
     ensure_allowed_extension(&ctx, extension.as_deref()).await?;
-    let filename = sanitize_filename(original_name);
+    let (txn, file, profile, bucket) = lock_stored_file(&ctx, &user, id).await?;
+    let filename = if profile.provider == "local" {
+        validate_local_filename(original_name)?.to_owned()
+    } else {
+        remote_filename(original_name)?.to_owned()
+    };
     let target_key = join_object_key(file.prefix.as_deref(), &filename);
     if target_key != file.object_key {
         if upload_files::Entity::find()
-            .filter(upload_files::Column::StorageBucketId.eq(file.storage_bucket_id))
+            .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
             .filter(upload_files::Column::ObjectKey.eq(&target_key))
+            .filter(upload_files::Column::Status.eq("active"))
             .filter(upload_files::Column::Id.ne(file.id))
-            .one(&ctx.db)
+            .one(&txn)
             .await?
             .is_some()
         {
             return Err(ApiError::bad_request("target object already imported"));
         }
-        let (profile, bucket) = file_storage_location(&ctx, &user, &file).await?;
-        if storage::object_metadata(&profile, &bucket, &target_key)
-            .await
-            .is_ok()
-        {
-            return Err(ApiError::bad_request("target object already exists"));
-        }
-        let stored =
-            storage::rename_object(&profile, &bucket, &file.object_key, &target_key).await?;
+        let previous_key = file.object_key.clone();
+        let stored = storage::rename_object(&profile, &bucket, &previous_key, &target_key).await?;
         let mut active = file.into_active_model();
         active.object_key = Set(stored.object_key);
         active.url = Set(stored.url);
@@ -1049,8 +1075,24 @@ pub async fn rename(
         active.original_name = Set(original_name.to_string());
         active.filename = Set(filename);
         active.extension = Set(extension);
-        let file = active.update(&ctx.db).await?;
-        let file = ensure_access_url(&ctx, file).await?;
+        let updated = async {
+            let file = active.update(&txn).await?;
+            txn.commit().await?;
+            Ok::<_, sea_orm::DbErr>(file)
+        }
+        .await;
+        let file = match updated {
+            Ok(file) => file,
+            Err(err) => {
+                if let Err(rollback) =
+                    storage::rename_object(&profile, &bucket, &target_key, &previous_key).await
+                {
+                    tracing::error!(id, ?rollback, "failed to undo storage rename");
+                }
+                return Err(err.into());
+            }
+        };
+        let file = ensure_access_url(&ctx.db, file).await?;
         record_upload_log(
             &ctx,
             &user,
@@ -1066,8 +1108,9 @@ pub async fn rename(
     active.original_name = Set(original_name.to_string());
     active.filename = Set(filename);
     active.extension = Set(extension);
-    let file = active.update(&ctx.db).await?;
-    let file = ensure_access_url(&ctx, file).await?;
+    let file = active.update(&txn).await?;
+    txn.commit().await?;
+    let file = ensure_access_url(&ctx.db, file).await?;
     record_upload_log(
         &ctx,
         &user,
@@ -1100,6 +1143,14 @@ pub async fn update(
     validate_visibility(params.visibility.as_deref())?;
     validate_status(params.status.as_deref())?;
     let file = find_file(&ctx, id).await?;
+    if file.storage == "s3_compatible"
+        && params
+            .status
+            .as_ref()
+            .is_some_and(|status| status != &file.status)
+    {
+        return Err(ApiError::bad_request("请使用删除素材或回收站恢复操作"));
+    }
 
     let mut active = file.into_active_model();
     if let Some(category) = params.category {
@@ -1115,7 +1166,7 @@ pub async fn update(
         active.status = Set(status);
     }
     let file = active.update(&ctx.db).await?;
-    let file = ensure_access_url(&ctx, file).await?;
+    let file = ensure_access_url(&ctx.db, file).await?;
     record_upload_log(
         &ctx,
         &user,
@@ -1146,21 +1197,15 @@ pub async fn delete(
     let user = authorize(&ctx, &auth, "system:upload:delete").await?;
     let file = find_file(&ctx, id).await?;
     let original_name = file.original_name.clone();
-    let previous_status = file.status.clone();
-    let mut active = file.into_active_model();
-    active.status = Set("deleted".to_string());
-    active.update(&ctx.db).await?;
-    // Already a soft delete: the bin remembers the status to restore, and
-    // purging it removes the record.
-    crate::services::recycle_bin::record(
-        &ctx.db,
-        crate::services::recycle_bin::Deletion::new("uploads", id, &original_name, &user),
-        crate::services::recycle_bin::Payload::UploadStatus {
-            id,
-            status: previous_status,
-        },
-    )
-    .await?;
+    let location = if file.storage == "s3_compatible" {
+        if file.storage_bucket_id.is_none() {
+            return Err(ApiError::bad_request("file storage bucket is unavailable"));
+        }
+        Some(file_storage_location(&ctx, &user, &file).await?)
+    } else {
+        None
+    };
+    crate::services::recycle_bin::delete_upload(&ctx.db, id, &user, location.as_ref()).await?;
     record_upload_log(
         &ctx,
         &user,
@@ -1200,7 +1245,9 @@ pub async fn browser(
         Vec::new()
     } else {
         upload_files::Entity::find()
+            .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
             .filter(upload_files::Column::ObjectKey.is_in(object_keys))
+            .filter(upload_files::Column::Status.eq("active"))
             .all(&ctx.db)
             .await?
             .into_iter()
@@ -1212,6 +1259,70 @@ pub async fn browser(
         objects: browser.objects,
         managed_object_keys,
     }))
+}
+
+#[debug_handler]
+pub async fn local_content(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+    headers: HeaderMap,
+    Query(params): Query<LocalContentParams>,
+) -> ApiResult<Response> {
+    let actor = authorize(&ctx, &auth, "system:upload:download").await?;
+    let (profile, bucket) =
+        storage_profiles::resolve_bucket(&ctx, &actor, Some(params.storage_bucket_id)).await?;
+    if profile.provider != "local" {
+        return Err(ApiError::bad_request(
+            "this endpoint requires local storage",
+        ));
+    }
+    let path = storage::existing_local_file(&bucket, &params.object_key)?;
+    let metadata = tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| ApiError::not_found("file content not found"))?;
+    let size = usize::try_from(metadata.len())
+        .map_err(|_| ApiError::bad_request("file is too large to stream"))?;
+    let range = file_stream::requested_range(&headers, size)?;
+    let file = storage::stream_local_path(path, range.clone()).await?;
+    let name = params.object_key.rsplit('/').next().unwrap_or("file");
+    let guessed = mime_guess::from_path(name)
+        .first_raw()
+        .unwrap_or("application/octet-stream");
+    let download = params.download.unwrap_or(false);
+    let content_type = match guessed {
+        "text/html" | "application/xhtml+xml" if !download => "text/plain",
+        _ => guessed,
+    };
+    let mut response_headers = HeaderMap::new();
+    response_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    response_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response_headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
+    let disposition = if download { "attachment" } else { "inline" };
+    let filename = name.bytes().fold(String::new(), |mut value, b| {
+        use std::fmt::Write as _;
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') {
+            value.push(char::from(b));
+        } else {
+            let _ = write!(value, "%{b:02X}");
+        }
+        value
+    });
+    response_headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&format!("{disposition}; filename*=UTF-8''{filename}"))
+            .map_err(|_| ApiError::bad_request("invalid file name"))?,
+    );
+    file_stream::streaming_response(file, response_headers, range.is_some())
 }
 
 #[utoipa::path(
@@ -1377,9 +1488,8 @@ pub async fn update_content(
     Json(params): Json<UpdateUploadContentParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:upload:update").await?;
-    let file = find_file(&ctx, id).await?;
+    let (txn, file, profile, bucket) = lock_stored_file(&ctx, &actor, id).await?;
     ensure_editable_upload(&file)?;
-    let (profile, bucket) = file_storage_location(&ctx, &actor, &file).await?;
 
     // Read the current object first so a mislabeled binary file cannot be overwritten as text.
     read_editable_upload_text(&profile, &bucket, &file).await?;
@@ -1419,8 +1529,9 @@ pub async fn update_content(
     active.size_bytes = Set(size_bytes);
     active.sha256 = Set(sha256);
     active.updated_at = Set(Utc::now().into());
-    let file = active.update(&ctx.db).await?;
-    let file = ensure_access_url(&ctx, file).await?;
+    let file = active.update(&txn).await?;
+    txn.commit().await?;
+    let file = ensure_access_url(&ctx.db, file).await?;
     record_upload_log(
         &ctx,
         &actor,
@@ -1693,6 +1804,38 @@ async fn public_file_storage_location(
     Ok((profile, bucket))
 }
 
+pub(super) async fn validate_radio_material(
+    ctx: &AppContext,
+    actor: &crate::models::users::Model,
+    file: &upload_files::Model,
+) -> ApiResult<()> {
+    file_storage_location(ctx, actor, file).await?;
+    public_file_storage_location(ctx, file).await?;
+    Ok(())
+}
+
+pub(super) async fn radio_material_response(
+    ctx: &AppContext,
+    request_headers: &HeaderMap,
+    file: &upload_files::Model,
+    mime: &'static str,
+) -> ApiResult<Response> {
+    let (profile, bucket) = public_file_storage_location(ctx, file).await?;
+    let mut response = file_content_response(
+        &profile,
+        &bucket,
+        request_headers,
+        file,
+        FileDisposition::Inline,
+        FileResponseScope::Private,
+    )
+    .await?;
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    Ok(response)
+}
+
 async fn file_storage_location_from_ids(
     ctx: &AppContext,
     actor: &crate::models::users::Model,
@@ -1713,7 +1856,7 @@ async fn file_storage_location_from_ids(
 }
 
 async fn ensure_access_url(
-    ctx: &AppContext,
+    conn: &impl sea_orm::ConnectionTrait,
     file: upload_files::Model,
 ) -> ApiResult<upload_files::Model> {
     let access_url = default_upload_access_url(&file);
@@ -1725,7 +1868,7 @@ async fn ensure_access_url(
     }
     let mut active = file.clone().into_active_model();
     active.url = Set(access_url);
-    active.update(&ctx.db).await.map_err(ApiError::from)
+    active.update(conn).await.map_err(ApiError::from)
 }
 
 fn public_upload_path(id: i32) -> String {
@@ -1764,6 +1907,35 @@ fn public_upload_url(file: &upload_files::Model) -> Option<String> {
     } else {
         Some(value.to_string())
     }
+}
+
+async fn lock_stored_file(
+    ctx: &AppContext,
+    actor: &crate::models::users::Model,
+    id: i32,
+) -> ApiResult<(
+    sea_orm::DatabaseTransaction,
+    upload_files::Model,
+    storage_profiles_entity::Model,
+    storage_buckets::Model,
+)> {
+    let snapshot = find_file(ctx, id).await?;
+    let (profile, bucket) = file_storage_location(ctx, actor, &snapshot).await?;
+    let txn = ctx.db.begin().await?;
+    let file = upload_files::Entity::find_by_id(id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+        .ok_or_else(|| ApiError::not_found("file not found"))?;
+    if file.status != "active" {
+        return Err(ApiError::bad_request("file is not active"));
+    }
+    if file.storage_profile_id != snapshot.storage_profile_id
+        || file.storage_bucket_id != snapshot.storage_bucket_id
+    {
+        return Err(ApiError::bad_request("素材的远程存储位置已更改"));
+    }
+    Ok((txn, file, profile, bucket))
 }
 
 async fn find_file(ctx: &AppContext, id: i32) -> ApiResult<upload_files::Model> {
@@ -1877,11 +2049,21 @@ async fn finish_upload_task_in_background(
             .await;
         }
         Err(err) => {
-            let message = format!("{err:?}");
-            let mut active = task.into_active_model();
-            active.status = Set("failed".to_string());
-            active.error_message = Set(Some(message.clone()));
-            if let Err(update_err) = active.update(&ctx.db).await {
+            let message = err.message().to_owned();
+            if let Err(update_err) = upload_tasks::Entity::update_many()
+                .col_expr(
+                    upload_tasks::Column::Status,
+                    sea_orm::sea_query::Expr::value("failed"),
+                )
+                .col_expr(
+                    upload_tasks::Column::ErrorMessage,
+                    sea_orm::sea_query::Expr::value(Some(message.clone())),
+                )
+                .filter(upload_tasks::Column::Id.eq(task.id))
+                .filter(upload_tasks::Column::UploadFileId.is_null())
+                .exec(&ctx.db)
+                .await
+            {
                 tracing::error!(
                     error = update_err.to_string(),
                     "failed to mark upload task failed"
@@ -1906,17 +2088,21 @@ async fn complete_upload_task(
     task: &upload_tasks::Model,
     uploaded_chunks: &[i32],
 ) -> ApiResult<upload_files::Model> {
-    if let Some(upload_file_id) = task.upload_file_id {
-        return find_file(ctx, upload_file_id).await;
-    }
     let (profile, bucket) =
         file_storage_location_from_ids(ctx, user, task.storage_bucket_id, task.storage_profile_id)
             .await?;
-    let mut active = task.clone().into_active_model();
-    active.status = Set("importing".to_string());
-    active.error_message = Set(None);
-    active.update(&ctx.db).await?;
-
+    let txn = ctx.db.begin().await?;
+    let current = upload_tasks::Entity::find_by_id(task.id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+        .ok_or_else(|| ApiError::not_found("upload task not found"))?;
+    if let Some(id) = current.upload_file_id {
+        return upload_files::Entity::find_by_id(id)
+            .one(&txn)
+            .await?
+            .ok_or_else(|| ApiError::not_found("file not found"));
+    }
     let mut hasher = Sha256::new();
     let mut part_paths = Vec::with_capacity(uploaded_chunks.len());
     for chunk_index in uploaded_chunks {
@@ -1926,40 +2112,63 @@ async fn complete_upload_task(
         hasher.update(&bytes);
         part_paths.push(path);
     }
+    // Pending tasks created by an older server still have UUID-based filenames.
+    let filename = if profile.provider == "s3_compatible" {
+        remote_filename(&task.original_name)?
+    } else {
+        &task.filename
+    };
+    let object_key = join_object_key(task.prefix.as_deref(), filename);
     let stored =
-        storage::put_object_from_files(&profile, &bucket, &task.object_key, &part_paths).await?;
-    let file = upload_files::ActiveModel {
-        storage: Set(task.storage.clone()),
-        storage_profile_id: Set(task.storage_profile_id),
-        storage_bucket_id: Set(task.storage_bucket_id),
-        bucket: Set(Some(stored.bucket)),
-        prefix: Set(stored.prefix),
-        etag: Set(stored.etag),
-        object_key: Set(stored.object_key),
-        url: Set(stored.url),
-        original_name: Set(task.original_name.clone()),
-        filename: Set(task.filename.clone()),
-        extension: Set(task.extension.clone()),
-        mime_type: Set(task.mime_type.clone()),
-        size_bytes: Set(task.size_bytes),
-        sha256: Set(hex::encode(hasher.finalize())),
-        category: Set(task.category.clone()),
-        tags: Set(task.tags.clone()),
-        visibility: Set(task.visibility.clone()),
-        status: Set("active".to_string()),
-        uploader_id: Set(Some(user.id)),
-        ..Default::default()
+        storage::put_object_from_files(&profile, &bucket, &object_key, &part_paths).await?;
+    let result = async {
+        let file = upload_files::ActiveModel {
+            storage: Set(task.storage.clone()),
+            storage_profile_id: Set(task.storage_profile_id),
+            storage_bucket_id: Set(task.storage_bucket_id),
+            bucket: Set(Some(stored.bucket)),
+            prefix: Set(stored.prefix),
+            etag: Set(stored.etag),
+            object_key: Set(stored.object_key),
+            url: Set(stored.url),
+            original_name: Set(task.original_name.clone()),
+            filename: Set(filename.to_owned()),
+            extension: Set(task.extension.clone()),
+            mime_type: Set(task.mime_type.clone()),
+            size_bytes: Set(task.size_bytes),
+            sha256: Set(hex::encode(hasher.finalize())),
+            category: Set(task.category.clone()),
+            tags: Set(task.tags.clone()),
+            visibility: Set(task.visibility.clone()),
+            status: Set("active".to_string()),
+            uploader_id: Set(Some(user.id)),
+            ..Default::default()
+        }
+        .insert(&txn)
+        .await?;
+        let file = ensure_access_url(&txn, file).await?;
+        let mut active = task.clone().into_active_model();
+        active.object_key = Set(object_key.clone());
+        active.filename = Set(filename.to_owned());
+        active.status = Set("completed".to_string());
+        active.error_message = Set(None);
+        active.completed_at = Set(Some(Local::now().into()));
+        active.upload_file_id = Set(Some(file.id));
+        active.sha256 = Set(Some(file.sha256.clone()));
+        active.update(&txn).await?;
+        txn.commit().await?;
+        Ok::<_, ApiError>(file)
     }
-    .insert(&ctx.db)
-    .await?;
-    let file = ensure_access_url(ctx, file).await?;
-    let mut active = task.clone().into_active_model();
-    active.status = Set("completed".to_string());
-    active.error_message = Set(None);
-    active.completed_at = Set(Some(Local::now().into()));
-    active.upload_file_id = Set(Some(file.id));
-    active.sha256 = Set(Some(file.sha256.clone()));
-    active.update(&ctx.db).await?;
+    .await;
+    let file = match result {
+        Ok(file) => file,
+        Err(error) => {
+            if let Err(cleanup) = storage::delete_object(&profile, &bucket, &object_key).await {
+                tracing::error!(?cleanup, "failed to clean up unregistered upload");
+            }
+            return Err(error);
+        }
+    };
     remove_task_dir(task.id);
     Ok(file)
 }
@@ -2049,10 +2258,18 @@ async fn read_upload_payload(
     Ok(payload)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UploadNaming {
+    Generated,
+    Library,
+    Exact,
+}
+
 async fn store_upload(
     ctx: &AppContext,
     user: &crate::models::users::Model,
     payload: UploadPayload,
+    naming: UploadNaming,
 ) -> ApiResult<StoredUpload> {
     let UploadPayload {
         storage_profile_id,
@@ -2073,8 +2290,6 @@ async fn store_upload(
     }
     let extension = file_extension(&uploaded.original_name);
     ensure_allowed_extension(ctx, extension.as_deref()).await?;
-    let safe_name = sanitize_filename(&uploaded.original_name);
-    let filename = format!("{}-{safe_name}", Uuid::new_v4());
     let prefix = prefix.or_else(|| Some(Utc::now().format("%Y/%m").to_string()));
     let (profile, bucket) = storage_profiles::resolve_bucket(ctx, user, storage_bucket_id).await?;
     if storage_profile_id.is_some_and(|id| id != profile.id) {
@@ -2082,18 +2297,58 @@ async fn store_upload(
             "storage profile does not match bucket",
         ));
     }
+    let exact_name = naming == UploadNaming::Exact
+        || (naming == UploadNaming::Library && profile.provider == "s3_compatible");
+    let filename = if exact_name && profile.provider == "s3_compatible" {
+        remote_filename(&uploaded.original_name)?.to_owned()
+    } else if exact_name {
+        validate_local_filename(&uploaded.original_name)?.to_owned()
+    } else {
+        format!(
+            "{}-{}",
+            Uuid::new_v4(),
+            sanitize_filename(&uploaded.original_name)
+        )
+    };
 
     let mut hasher = Sha256::new();
     hasher.update(&uploaded.bytes);
     let sha256 = hex::encode(hasher.finalize());
-    let stored = storage::put_object(
-        &profile,
-        &bucket,
-        prefix.as_deref(),
-        &filename,
-        uploaded.bytes,
-    )
-    .await?;
+    let stored = if exact_name {
+        let key = join_object_key(prefix.as_deref(), &filename);
+        if upload_files::Entity::find()
+            .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
+            .filter(upload_files::Column::Status.eq("active"))
+            .filter(upload_files::Column::ObjectKey.eq(&key))
+            .one(&ctx.db)
+            .await?
+            .is_some()
+        {
+            return Err(ApiError::bad_request("目标位置已存在同名素材"));
+        }
+        if profile.provider == "s3_compatible" {
+            storage::put_new_remote_object(
+                &profile,
+                &bucket,
+                prefix.as_deref(),
+                &filename,
+                uploaded.bytes,
+            )
+            .await?
+        } else {
+            storage::put_new_local_object(&bucket, prefix.as_deref(), &filename, &uploaded.bytes)?
+        }
+    } else {
+        storage::put_object(
+            &profile,
+            &bucket,
+            prefix.as_deref(),
+            &filename,
+            uploaded.bytes,
+        )
+        .await?
+    };
+    let stored_key = stored.object_key.clone();
     let file = upload_files::ActiveModel {
         storage: Set(profile.provider.clone()),
         storage_profile_id: Set(Some(profile.id)),
@@ -2117,8 +2372,17 @@ async fn store_upload(
         ..Default::default()
     }
     .insert(&ctx.db)
-    .await?;
-    let file = ensure_access_url(ctx, file).await?;
+    .await;
+    let file = match file {
+        Ok(file) => file,
+        Err(error) => {
+            if exact_name {
+                let _ = storage::delete_object(&profile, &bucket, &stored_key).await;
+            }
+            return Err(error.into());
+        }
+    };
+    let file = ensure_access_url(&ctx.db, file).await?;
     Ok(StoredUpload {
         file,
         profile,
@@ -2333,6 +2597,52 @@ fn sanitize_filename(file_name: &str) -> String {
     }
 }
 
+fn remote_filename(name: &str) -> ApiResult<&str> {
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.trim() != name
+        || name.chars().count() > 255
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(ApiError::bad_request("invalid file name"));
+    }
+    Ok(name)
+}
+
+fn validate_local_filename(name: &str) -> ApiResult<&str> {
+    let device = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        device.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        device.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    });
+    if name.is_empty()
+        || name.len() > 255
+        || name.ends_with(['.', ' '])
+        || reserved
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+    {
+        return Err(ApiError::bad_request(
+            "文件名包含不支持的字符或系统保留名称",
+        ));
+    }
+    Ok(name)
+}
+
 #[derive(Default)]
 struct UploadPayload {
     storage_profile_id: Option<i32>,
@@ -2460,8 +2770,26 @@ impl From<upload_files::Model> for UploadRecord {
 mod tests {
     use super::{
         decode_editable_upload_text, detect_text_charset, is_editable_upload_text,
-        validate_editable_upload_content, MAX_EDITABLE_UPLOAD_BYTES,
+        validate_editable_upload_content, validate_local_filename, MAX_EDITABLE_UPLOAD_BYTES,
     };
+
+    #[test]
+    fn local_filename_preserves_unicode_and_rejects_windows_aliases() {
+        let name = "文档 #100% 示例.txt";
+        assert_eq!(validate_local_filename(name).unwrap(), name);
+        for name in [
+            "../escape.txt",
+            "x.txt:stream",
+            "AUX.txt",
+            "LPT¹.txt",
+            "COM1 .txt",
+            "x.txt.",
+            "x.txt ",
+        ] {
+            assert!(validate_local_filename(name).is_err(), "{name}");
+        }
+        assert!(validate_local_filename("COM10.txt").is_ok());
+    }
 
     #[test]
     fn editable_upload_detection_accepts_text_formats() {

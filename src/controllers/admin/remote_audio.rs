@@ -60,6 +60,7 @@ const PUBLIC_SUBTITLE_KEY: &str = "remote_audio.public.subtitle";
 const PUBLIC_QUALITY_KEY: &str = "remote_audio.public.default_quality";
 const PUBLIC_PASSWORD_KEY: &str = "remote_audio.public.password_hash";
 const PUBLIC_STATIONS_KEY: &str = "remote_audio.public.stations";
+const PUBLIC_DEFAULT_STATION_KEY: &str = "remote_audio.public.default_station_url";
 const MAX_PUBLIC_STATIONS: usize = 20;
 
 static TICKETS: OnceLock<Mutex<HashMap<String, AudioTicket>>> = OnceLock::new();
@@ -110,6 +111,7 @@ pub struct PublicAudioSettingsRecord {
     pub has_password: bool,
     pub public_path: String,
     pub stations: Vec<PublicAudioStation>,
+    pub default_station_url: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, utoipa::ToSchema)]
@@ -131,6 +133,8 @@ pub struct SavePublicAudioSettingsParams {
     pub clear_password: Option<bool>,
     /// Missing preserves the existing list; an empty list clears it.
     pub stations: Option<Vec<PublicAudioStation>>,
+    /// Empty selects local audio; missing keeps the saved choice if it still exists.
+    pub default_station_url: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -143,6 +147,7 @@ pub struct PublicAudioPageRecord {
     pub qualities: Vec<AudioQualityRecord>,
     pub default_quality: String,
     pub stations: Vec<PublicAudioStation>,
+    pub default_station_url: String,
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -285,6 +290,7 @@ struct PublicAudioConfig {
     default_quality: String,
     password_hash: String,
     stations: Vec<PublicAudioStation>,
+    default_station_url: String,
 }
 
 impl Default for PublicAudioConfig {
@@ -297,6 +303,7 @@ impl Default for PublicAudioConfig {
             default_quality: DEFAULT_QUALITY.to_string(),
             password_hash: String::new(),
             stations: Vec::new(),
+            default_station_url: String::new(),
         }
     }
 }
@@ -312,6 +319,7 @@ impl PublicAudioConfig {
             has_password: !self.password_hash.is_empty(),
             public_path: format!("/radio/{}", self.slug),
             stations: self.stations.clone(),
+            default_station_url: self.default_station_url.clone(),
         }
     }
 }
@@ -326,6 +334,15 @@ async fn load_public_config(db: &DatabaseConnection) -> Result<PublicAudioConfig
         .map(|setting| (setting.key, setting.value))
         .collect();
     let defaults = PublicAudioConfig::default();
+    let stations: Vec<PublicAudioStation> = values
+        .get(PUBLIC_STATIONS_KEY)
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default();
+    let default_station_url = values
+        .get(PUBLIC_DEFAULT_STATION_KEY)
+        .filter(|url| stations.iter().any(|station| &station.url == *url))
+        .cloned()
+        .unwrap_or_default();
     Ok(PublicAudioConfig {
         enabled: values
             .get(PUBLIC_ENABLED_KEY)
@@ -347,10 +364,8 @@ async fn load_public_config(db: &DatabaseConnection) -> Result<PublicAudioConfig
             .cloned()
             .unwrap_or(defaults.default_quality),
         password_hash: values.get(PUBLIC_PASSWORD_KEY).cloned().unwrap_or_default(),
-        stations: values
-            .get(PUBLIC_STATIONS_KEY)
-            .and_then(|value| serde_json::from_str(value).ok())
-            .unwrap_or_default(),
+        stations,
+        default_station_url,
     })
 }
 
@@ -406,7 +421,7 @@ async fn save_public_setting(
     Ok(())
 }
 
-fn normalize_public_slug(value: &str) -> ApiResult<String> {
+pub(super) fn normalize_public_slug(value: &str) -> ApiResult<String> {
     let slug = value.trim().trim_matches('/').to_ascii_lowercase();
     let valid = (2..=64).contains(&slug.len())
         && slug
@@ -424,7 +439,7 @@ fn normalize_public_slug(value: &str) -> ApiResult<String> {
     Ok(slug)
 }
 
-fn validate_public_text(value: &str, label: &str, max: usize) -> ApiResult<String> {
+pub(super) fn validate_public_text(value: &str, label: &str, max: usize) -> ApiResult<String> {
     let value = value.trim();
     if value.is_empty() {
         return Err(ApiError::bad_request(format!("{label}不能为空")));
@@ -444,29 +459,51 @@ fn normalize_public_stations(
         return Err(ApiError::bad_request("最多添加 20 个外部电台"));
     }
     let mut seen = std::collections::HashSet::new();
-    stations.into_iter().map(|station| {
-        let name = validate_public_text(&station.name, "电台名称", 80)?;
-        let invalid = || ApiError::bad_request("请输入完整的 HTTP 或 HTTPS 公开收听链接，例如 https://example.com/radio/my-radio");
-        let raw = station.url.trim();
-        if raw.len() > 2048 || !(raw.starts_with("http://") || raw.starts_with("https://")) {
-            return Err(invalid());
-        }
-        let parsed = url::Url::parse(raw).map_err(|_| invalid())?;
-        if parsed.host().is_none() || !parsed.username().is_empty() || parsed.password().is_some()
-            || parsed.query().is_some() || parsed.fragment().is_some() {
-            return Err(invalid());
-        }
-        let slug = parsed.path().strip_prefix("/radio/").ok_or_else(invalid)?.trim_end_matches('/');
-        if slug.contains('/') {
-            return Err(invalid());
-        }
-        let slug = normalize_public_slug(slug).map_err(|_| invalid())?;
-        let url = format!("{}/radio/{slug}", parsed.origin().ascii_serialization());
-        if !seen.insert(url.clone()) {
-            return Err(ApiError::bad_request("不能添加重复的电台链接"));
-        }
-        Ok(PublicAudioStation { name, url })
-    }).collect()
+    stations
+        .into_iter()
+        .map(|station| {
+            let name = validate_public_text(&station.name, "电台名称", 80)?;
+            let url = normalize_station_url(&station.url)?;
+            if !seen.insert(url.clone()) {
+                return Err(ApiError::bad_request("不能添加重复的电台链接"));
+            }
+            Ok(PublicAudioStation { name, url })
+        })
+        .collect()
+}
+
+fn normalize_station_url(raw: &str) -> ApiResult<String> {
+    let invalid = || {
+        ApiError::bad_request(
+            "请输入完整的 HTTP 或 HTTPS 公开收听链接，例如 https://example.com/radio/my-radio",
+        )
+    };
+    let raw = raw.trim();
+    if raw.len() > 2048 || !(raw.starts_with("http://") || raw.starts_with("https://")) {
+        return Err(invalid());
+    }
+    let parsed = url::Url::parse(raw).map_err(|_| invalid())?;
+    if parsed.host().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(invalid());
+    }
+    let path = parsed.path().strip_prefix("/radio/").ok_or_else(invalid)?;
+    let (prefix, slug) = path
+        .strip_prefix("music/")
+        .map_or(("", path), |slug| ("music/", slug));
+    let slug = slug.trim_end_matches('/');
+    if slug.contains('/') {
+        return Err(invalid());
+    }
+    let slug = normalize_public_slug(slug).map_err(|_| invalid())?;
+    Ok(format!(
+        "{}/radio/{prefix}{slug}",
+        parsed.origin().ascii_serialization()
+    ))
 }
 
 async fn audio_support_record() -> ApiResult<AudioStatusRecord> {
@@ -519,6 +556,21 @@ pub async fn update_public_settings(
     let quality = audio_capture::quality(params.default_quality.trim())
         .ok_or_else(|| ApiError::bad_request("默认音质无效"))?;
     let stations = normalize_public_stations(params.stations.unwrap_or(previous.stations))?;
+    let default_station_url = match params.default_station_url.as_deref().map(str::trim) {
+        Some("") => String::new(),
+        Some(url) => {
+            let url = normalize_station_url(url)?;
+            if !stations.iter().any(|station| station.url == url) {
+                return Err(ApiError::bad_request("默认电台必须在当前电台列表中"));
+            }
+            url
+        }
+        None => stations
+            .iter()
+            .any(|station| station.url == previous.default_station_url)
+            .then_some(previous.default_station_url)
+            .unwrap_or_default(),
+    };
     let stations_json = serde_json::to_string(&stations)
         .map_err(|_| ApiError::internal("failed to encode public radio stations"))?;
     let password_hash = if params.clear_password.unwrap_or(false) {
@@ -601,6 +653,14 @@ pub async fn update_public_settings(
             encrypted: false,
             sort_order: 506,
         },
+        SettingSpec {
+            key: PUBLIC_DEFAULT_STATION_KEY,
+            name: "公开收听页默认电台",
+            value: default_station_url,
+            value_type: "string",
+            encrypted: false,
+            sort_order: 507,
+        },
     ];
     for spec in specs {
         save_public_setting(&ctx.db, user.id, spec).await?;
@@ -635,6 +695,7 @@ pub async fn public_page(
         qualities: status.qualities,
         default_quality: config.default_quality,
         stations: config.stations,
+        default_station_url: config.default_station_url,
     }))
 }
 

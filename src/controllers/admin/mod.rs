@@ -28,6 +28,7 @@ pub mod image_api;
 pub mod logs;
 pub mod menus;
 pub mod monitoring;
+pub mod music_radio;
 pub mod notifications;
 pub mod payments;
 pub mod permissions;
@@ -808,6 +809,13 @@ fn remote_audio_routes(routes: Routes) -> Routes {
         .allow_headers([axum::http::header::CONTENT_TYPE]);
     routes
         .add("/api/admin/remote-audio/status", get(remote_audio::status))
+        .add("/api/admin/remote-audio/music", get(music_radio::list).post(music_radio::create))
+        .add("/api/admin/remote-audio/music/{slug}", put(music_radio::update).delete(music_radio::remove))
+        .add("/api/admin/remote-audio/music-materials", get(music_radio::materials))
+        .add("/api/admin/remote-audio/music-materials/locations", get(music_radio::material_locations))
+        .add("/api/public/remote-audio/music/{slug}", get(music_radio::info).layer(public_radio_cors.clone()))
+        .add("/api/public/remote-audio/music/{slug}/tune", get(music_radio::now).post(music_radio::tune).layer(public_radio_cors.clone()))
+        .add("/api/public/remote-audio/music/{slug}/media/{id}", get(music_radio::media))
         .add(
             "/api/admin/remote-audio/public-settings",
             get(remote_audio::public_settings).put(remote_audio::update_public_settings),
@@ -1090,6 +1098,7 @@ fn upload_routes(routes: Routes) -> Routes {
                 .delete(uploads::delete),
         )
         .add("/api/admin/uploads/browser", get(uploads::browser))
+        .add("/api/admin/uploads/local-content", get(uploads::local_content))
         .add("/api/admin/uploads/folders", post(uploads::create_folder))
         .add("/api/admin/uploads/files", post(uploads::create_file))
         .add(

@@ -30,11 +30,9 @@ import {
   Tag,
   Tooltip,
   Typography,
-  Upload,
   message,
 } from "antd";
 import type { MenuProps } from "antd";
-import type { UploadProps } from "antd";
 import type { DataNode } from "antd/es/tree";
 import {
   type Key,
@@ -62,6 +60,7 @@ import {
 } from "../../../api/admin/files";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { FinderItems } from "../../../components/admin/finder/FinderItems";
+import { FinderUploadArea } from "../../../components/admin/finder/FinderUploadArea";
 import {
   FinderProgress,
   FinderShell,
@@ -78,6 +77,7 @@ import {
   useFinderHistory,
   useFinderView,
 } from "../../../components/admin/finder/useFinderHistory";
+import { useFinderUpload } from "../../../components/admin/finder/useFinderUpload";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { decodeTextBlob } from "../../../utils/textEncoding";
@@ -275,8 +275,6 @@ export function FilesPage() {
   const [editorOriginalContent, setEditorOriginalContent] = useState("");
   const [editorUpdatedAt, setEditorUpdatedAt] = useState<string>();
   const [editorLoading, setEditorLoading] = useState(false);
-  const [uploadPercent, setUploadPercent] = useState(0);
-  const [uploadingName, setUploadingName] = useState<string>();
   const [view, setView] = useFinderView("files");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [treeData, setTreeData] = useState<DataNode[]>([]);
@@ -575,43 +573,26 @@ export function FilesPage() {
     },
   });
 
-  const uploadMutation = useMutation({
-    mutationFn: (file: File) => {
+  const canCreate = hasPermission("system:file:create") && Boolean(rootKey);
+  const {
+    inputRef: uploadInput,
+    enqueueFiles,
+    progress: uploadProgress,
+  } = useFinderUpload(
+    canCreate,
+    async (file, update) => {
       if (!rootKey) {
         throw new Error(t("请先选择文件根目录"));
       }
-      return uploadManagedFile(file, {
+      await uploadManagedFile(file, {
         root_key: rootKey,
         path: currentPath || undefined,
-        onUploadProgress: setUploadPercent,
+        onUploadProgress: (percent) => update({ percent }),
       });
+      return undefined;
     },
-    onSuccess: () => {
-      message.success(t("文件已上传"));
-      setUploadingName(undefined);
-      setUploadPercent(100);
-      refreshFiles();
-    },
-    onError: (error) => {
-      setUploadingName(undefined);
-      setUploadPercent(0);
-      message.error(error instanceof Error ? error.message : t("上传失败"));
-    },
-  });
-
-  const uploadProps: UploadProps = {
-    multiple: false,
-    showUploadList: false,
-    customRequest: ({ file, onSuccess, onError }) => {
-      const uploadFile = file as File;
-      setUploadingName(uploadFile.name);
-      setUploadPercent(0);
-      uploadMutation.mutate(uploadFile, {
-        onSuccess: () => onSuccess?.("ok"),
-        onError: (error) => onError?.(error as Error),
-      });
-    },
-  };
+    refreshFiles,
+  );
 
   const closePreview = () => {
     if (previewObjectUrl) {
@@ -1020,16 +1001,13 @@ export function FilesPage() {
     ? recordByPath.get(selectedKey)
     : undefined;
   const folderCount = rows.filter((row) => row.is_dir).length;
-  const canCreate = hasPermission("system:file:create") && Boolean(rootKey);
   const createMenuItems: MenuProps["items"] = [
     {
       key: "upload",
       icon: <CloudUploadOutlined />,
-      label: (
-        <Upload {...uploadProps} disabled={uploadMutation.isPending}>
-          <span className="finder-menu-upload">{t("上传文件")}</span>
-        </Upload>
-      ),
+      label: t("上传文件"),
+      disabled: !canCreate,
+      onClick: () => uploadInput.current?.click(),
     },
     { type: "divider" },
     {
@@ -1183,45 +1161,43 @@ export function FilesPage() {
           ) : null
         }
         overlay={
-          uploadingName ? (
-            <FinderProgress name={uploadingName} percent={uploadPercent} />
+          uploadProgress ? (
+            <FinderProgress name={uploadProgress.name} percent={uploadProgress.percent} batch={uploadProgress} />
           ) : null
         }
       >
-        <div className="finder-drop">
-          <Upload.Dragger
-            {...uploadProps}
-            openFileDialogOnClick={false}
-            disabled={!canCreate || uploadMutation.isPending}
-          >
-            <FinderItems
-              items={finderItems}
-              view={view}
-              loading={browserQuery.isLoading}
-              selectedKey={selectedKey}
-              onSelect={setSelectedKey}
-              onOpen={openItem}
-              menuItems={(key) => {
-                const record = recordByPath.get(key);
-                return record ? fileMenuItems(record) : [];
-              }}
-              empty={
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={
-                    !rootKey
-                      ? t("请选择左侧的位置")
-                      : keyword
-                        ? t("没有匹配的文件")
-                        : canCreate
-                          ? t("空文件夹，可拖拽文件到这里上传")
-                          : t("空文件夹")
-                  }
-                />
-              }
-            />
-          </Upload.Dragger>
-        </div>
+        <FinderUploadArea
+          enabled={canCreate}
+          inputRef={uploadInput}
+          onFiles={enqueueFiles}
+        >
+          <FinderItems
+            items={finderItems}
+            view={view}
+            loading={browserQuery.isLoading}
+            selectedKey={selectedKey}
+            onSelect={setSelectedKey}
+            onOpen={openItem}
+            menuItems={(key) => {
+              const record = recordByPath.get(key);
+              return record ? fileMenuItems(record) : [];
+            }}
+            empty={
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={
+                  !rootKey
+                    ? t("请选择左侧的位置")
+                    : keyword
+                      ? t("没有匹配的文件")
+                      : canCreate
+                        ? t("空文件夹，可拖拽文件到这里上传")
+                        : t("空文件夹")
+                }
+              />
+            }
+          />
+        </FinderUploadArea>
       </FinderShell>
       <Modal
         title={t("新建文件")}

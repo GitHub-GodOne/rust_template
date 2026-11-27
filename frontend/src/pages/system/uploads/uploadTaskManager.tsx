@@ -214,9 +214,9 @@ export function useUploadTaskManager({
   ) => {
     if (!bucketId && !existingTask?.storage_bucket_id) {
       const error = new Error(t("请先选择存储桶"));
-      message.warning(error.message);
-      lifecycle?.onError?.(error);
-      return;
+      if (lifecycle?.onError) lifecycle.onError(error);
+      else message.warning(error.message);
+      return "failed" as const;
     }
     let task = existingTask;
     lifecycle?.onStageChange?.(existingTask ? "uploading" : "preparing");
@@ -289,16 +289,16 @@ export function useUploadTaskManager({
         );
       }
       const running = useUploadTasksStore.getState().runningUploads[task.id];
-      if (running?.paused) {
+      if (!running || running.paused) {
         message.info(t("上传已暂停，可在上传任务页面继续"));
         lifecycle?.onPaused?.(task);
-        return;
+        return "paused" as const;
       }
       if (isTaskFullyUploaded(task)) {
         lifecycle?.onStageChange?.("finishing");
         lifecycle?.onProgress?.(100);
         task = await completeUploadTask(task.id);
-        message.success(
+        if (!lifecycle) message.success(
           t("{0} 已提交入库，上传任务页面会自动更新结果", task.original_name),
         );
         setTaskRunning(task.id);
@@ -306,14 +306,17 @@ export function useUploadTaskManager({
         queryClient.invalidateQueries({ queryKey: ["admin-uploads"] });
         queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
         lifecycle?.onComplete?.(task);
+        return "completed" as const;
       }
+      throw new Error(t("分片上传失败"));
     } catch (error) {
       if (task) {
         setTaskRunning(task.id);
       }
-      message.error(error instanceof Error ? error.message : t("分片上传失败"));
-      lifecycle?.onError?.(error);
+      if (lifecycle?.onError) lifecycle.onError(error);
+      else message.error(error instanceof Error ? error.message : t("分片上传失败"));
       queryClient.invalidateQueries({ queryKey: ["admin-upload-tasks"] });
+      return "failed" as const;
     }
   };
 

@@ -15,6 +15,22 @@ vm.runInNewContext(compiled, { require: i18nRequire, exports: output.exports });
 const finder = output.exports;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
+test("a drop takes all file items when FileList is partial and preserves same-name files", () => {
+  const files = [{ name: "一.txt" }, { name: "一.txt" }, { name: "三.txt" }];
+  const items = files.map(file => ({ kind: "file", getAsFile: () => file }));
+  items.splice(1, 0, { kind: "string" });
+  const dropped = Array.from(finder.filesFromDrop({ files: [files[0]], items }));
+  assert.equal(dropped.length, files.length);
+  files.forEach((file, index) => assert.equal(dropped[index], file));
+});
+
+test("a drop preserves FileList when item access is missing or incomplete", () => {
+  const files = [{ name: "a" }, { name: "b" }];
+  const items = Array.from({ length: 3 }, () => ({ kind: "file", getAsFile: () => null }));
+  assert.deepEqual(Array.from(finder.filesFromDrop({ files, items })), files);
+  assert.deepEqual(Array.from(finder.filesFromDrop({ files })), files);
+});
+
 test("file kinds come from mime type, then extension", () => {
   assert.equal(finder.finderKindOf({ isFolder: true, name: "a.png" }), "folder");
   assert.equal(finder.finderKindOf({ name: "photo.JPG" }), "image");

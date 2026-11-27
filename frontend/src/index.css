@@ -5429,13 +5429,13 @@ select {
 	}
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
 	.vnc-page {
 		position: fixed;
-		inset: 0;
+		inset: var(--remote-visible-top, 0px) 0 auto;
 		z-index: 900;
 		height: 100vh;
-		height: 100dvh;
+		height: var(--remote-visible-height, 100dvh);
 		overflow: hidden;
 		background: #080b10;
 	}
@@ -5607,9 +5607,9 @@ select {
 	}
 
 	.vnc-mobile-keyboard-input {
-		position: fixed;
-		right: 0;
-		bottom: env(safe-area-inset-bottom);
+		position: absolute;
+		left: 0;
+		top: env(safe-area-inset-top);
 		display: block;
 		width: 1px;
 		height: 1px;
@@ -5659,6 +5659,18 @@ select {
 .rdp-desktop {
 	outline: none;
 	touch-action: none;
+}
+
+.rdp-keyboard-target {
+	position: absolute;
+	inset: 0 auto auto 0;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	border: 0;
+	opacity: 0;
+	pointer-events: none;
+	font-size: 16px;
 }
 
 .rdp-desktop > div {

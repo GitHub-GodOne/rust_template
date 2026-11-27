@@ -39,20 +39,8 @@ import {
   message,
 } from "antd";
 import Guacamole from "guacamole-common-js";
-import type {
-  FormEvent,
-  KeyboardEvent as ReactKeyboardEvent,
-  PointerEvent as ReactPointerEvent,
-} from "react";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   type RdpGatewayStatus,
@@ -71,12 +59,14 @@ import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { createClientId } from "../../../utils/clientId";
 import "../vnc/vnc.css";
+import { RemoteKeyboardInput } from "../vnc/RemoteKeyboardInput";
 import {
   RemoteClipboardDrawer,
   TrackpadCursor,
   VncQuickBar,
   VncShortcutsDrawer,
 } from "../vnc/VncQuickBar";
+import { useRemoteWorkspace } from "../vnc/useRemoteWorkspace";
 import { useVncPointerModes } from "../vnc/useVncPointerModes";
 import {
   prefersTrackpad,
@@ -241,6 +231,7 @@ const Desktop = memo(function Desktop({
   const pointerRef = useRef<HTMLSpanElement>(null);
   const trackpadCursorRef = useRef<HTMLSpanElement>(null);
   const keyboardRef = useRef<Guacamole.Keyboard>();
+  const inputTarget = useRef<HTMLTextAreaElement>();
   const clientRef = useRef<Guacamole.Client>();
   const viewportRef = useRef<RemoteViewport>();
   const trackpadRef = useRef(trackpad);
@@ -281,6 +272,24 @@ const Desktop = memo(function Desktop({
     const display = client.getDisplay();
     const element = display.getElement();
     container.appendChild(element);
+    // Give desktop IMEs an editable target. Guacamole attaches anonymous
+    // listeners, so the target belongs to this connection and is discarded
+    // on reconnect (including the StrictMode mount/cleanup cycle).
+    const field = document.createElement("textarea");
+    field.className = "rdp-keyboard-target";
+    field.tabIndex = -1;
+    field.inputMode = "none";
+    field.autocomplete = "off";
+    field.spellcheck = false;
+    field.setAttribute("aria-label", t("RDP 远程键盘输入"));
+    container.appendChild(field);
+    inputTarget.current = field;
+    const focusKeyboard = () => {
+      if (!document.activeElement?.matches(".vnc-mobile-keyboard-input"))
+        field.focus({ preventScroll: true });
+    };
+    container.addEventListener("focus", focusKeyboard);
+    container.addEventListener("pointerdown", focusKeyboard, true);
     let zoomed = false;
     const viewport = new RemoteViewport(container, display, (state) => {
       setView(state);
@@ -295,8 +304,10 @@ const Desktop = memo(function Desktop({
     display.onresize = layout;
     const observer = new ResizeObserver(layout);
     observer.observe(container);
-    const removeMouseInput = attachGuacamoleInput(element, surface, () =>
-      container.focus({ preventScroll: true }),
+    const removeMouseInput = attachGuacamoleInput(
+      element,
+      surface,
+      focusKeyboard,
     );
     // A mouse near the edge of a zoomed view scrolls it along.
     const handleMouseMove = (event: PointerEvent) => {
@@ -372,17 +383,30 @@ const Desktop = memo(function Desktop({
     container.addEventListener("touchmove", handleTouchMove, captureOptions);
     container.addEventListener("touchend", handleTouchEnd, captureOptions);
     container.addEventListener("touchcancel", handleTouchEnd, captureOptions);
-    const keyboard = new Guacamole.Keyboard(container);
+    const keyboard = new Guacamole.Keyboard(field);
+    // Guacamole 1.5 advances one UTF-16 unit per character in IME commits.
+    // Use the same Unicode keysyms as the mobile keyboard for composed text.
+    keyboard.type = (text) => {
+      for (const { keysym } of textStrokes(text)) {
+        keyboard.press(keysym);
+        keyboard.release(keysym);
+      }
+    };
     keyboardRef.current = keyboard;
     keyboard.onkeydown = (key) => {
-      resumeAudio();
       client.sendKeyEvent(1, key);
       return false;
     };
     keyboard.onkeyup = (key) => client.sendKeyEvent(0, key);
     const release = () => keyboard.reset();
+    const clearCommitted = (event: Event) => {
+      if (!(event as InputEvent).isComposing) field.value = "";
+    };
+    field.addEventListener("input", clearCommitted);
+    field.addEventListener("compositionend", clearCommitted);
+    field.addEventListener("keydown", resumeAudio);
     container.addEventListener("pointerdown", resumeAudio);
-    container.addEventListener("blur", release);
+    field.addEventListener("blur", release);
     window.addEventListener("blur", release);
     client.onerror = (failure) => {
       onStatus(id, "error", failure.message ?? t("RDP 连接失败"));
@@ -413,7 +437,12 @@ const Desktop = memo(function Desktop({
       keyboard.onkeydown = null;
       keyboard.onkeyup = null;
       window.removeEventListener("blur", release);
-      container.removeEventListener("blur", release);
+      field.removeEventListener("blur", release);
+      field.removeEventListener("input", clearCommitted);
+      field.removeEventListener("compositionend", clearCommitted);
+      field.removeEventListener("keydown", resumeAudio);
+      container.removeEventListener("focus", focusKeyboard);
+      container.removeEventListener("pointerdown", focusKeyboard, true);
       container.removeEventListener("pointerdown", resumeAudio);
       container.removeEventListener("pointermove", handleMouseMove);
       container.removeEventListener("wheel", handleWheel, captureOptions);
@@ -442,6 +471,9 @@ const Desktop = memo(function Desktop({
       tunnel.onerror = null;
       client.disconnect();
       element.remove();
+      field.remove();
+      inputTarget.current = undefined;
+      keyboardRef.current = undefined;
       clientRef.current = undefined;
       viewportRef.current = undefined;
       onClient(id, undefined);
@@ -460,8 +492,18 @@ const Desktop = memo(function Desktop({
   ]);
 
   useEffect(() => {
-    if (!active) keyboardRef.current?.reset();
-  }, [active]);
+    if (!active || status !== "connected") {
+      keyboardRef.current?.reset();
+      inputTarget.current?.blur();
+      return;
+    }
+    // Reclaim focus when entering a desktop from the session strip. Leave
+    // password dialogs, clipboard editors and the soft keyboard in control.
+    const focused = document.activeElement;
+    if (focused === document.body || focused?.closest(".vnc-tabstrip")) {
+      inputTarget.current?.focus({ preventScroll: true });
+    }
+  }, [active, status]);
 
   const updatePointer = (event: ReactPointerEvent<HTMLDivElement>) => {
     const pointer = pointerRef.current;
@@ -599,7 +641,14 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   >({});
   const clients = useRef(new Map<string, Guacamole.Client>());
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const mobileKeyboardRef = useRef<HTMLInputElement>(null);
+  const connectedFromDialog = useRef<string>();
+  const focusSession = (id: string | undefined) => {
+    if (id)
+      workspaceRef.current
+        ?.querySelector<HTMLElement>(`[data-rdp-session="${id}"]`)
+        ?.focus({ preventScroll: true });
+  };
+  const mobileKeyboardRef = useRef<HTMLTextAreaElement>(null);
   const gateway = useQuery({
     queryKey: ["rdp-gateway"],
     queryFn: fetchRdpGatewayStatus,
@@ -642,23 +691,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
     disabled: !target.enabled,
   }));
 
-  // The viewer fills the space left below the admin header.
-  useLayoutEffect(() => {
-    const workspace = workspaceRef.current;
-    if (!workspace || !visible) {
-      return;
-    }
-    const measure = () => {
-      const top = Math.max(
-        0,
-        Math.round(workspace.getBoundingClientRect().top),
-      );
-      workspace.style.setProperty("--vnc-workspace-top", `${top}px`);
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [visible]);
+  const pageRef = useRemoteWorkspace(workspaceRef, visible);
 
   // Hides the admin chrome (header, dock) that would cover the remote screen.
   useEffect(() => {
@@ -819,12 +852,14 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
         error: undefined,
       };
       if (reconnectId && sessions.some((s) => s.id === reconnectId)) {
+        connectedFromDialog.current = reconnectId;
         setSessions((old) =>
           old.map((s) => (s.id === reconnectId ? { ...s, ...fresh } : s)),
         );
         setActive(reconnectId);
       } else {
         const session = { id: createClientId("rdp"), ...fresh };
+        connectedFromDialog.current = session.id;
         setSessions((old) => [...old, session]);
         setActive(session.id);
       }
@@ -878,9 +913,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
     // Keep the phone keyboard open; otherwise give the remote screen focus
     // so a physical keyboard keeps typing into it.
     if (document.activeElement !== mobileKeyboardRef.current) {
-      document
-        .querySelector<HTMLElement>(`[data-rdp-session="${active}"]`)
-        ?.focus({ preventScroll: true });
+      focusSession(active);
     }
     return true;
   };
@@ -954,35 +987,6 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
     }
   };
 
-  const handleMobileKeyboardInput = (event: FormEvent<HTMLInputElement>) => {
-    const inputEvent = event.nativeEvent as InputEvent;
-    if (inputEvent.inputType === "deleteContentBackward") {
-      event.preventDefault();
-      sendStrokes([KEYS.backspace]);
-      return;
-    }
-    if (!inputEvent.data) return;
-    event.preventDefault();
-    for (const character of Array.from(inputEvent.data)) {
-      sendCharacter(character);
-    }
-    event.currentTarget.value = "";
-  };
-
-  const handleMobileKeyboardKeyDown = (
-    event: ReactKeyboardEvent<HTMLInputElement>,
-  ) => {
-    const supportedKeys: Record<string, KeyStroke> = {
-      Enter: KEYS.enter,
-      Escape: KEYS.escape,
-      Tab: KEYS.tab,
-    };
-    const stroke = supportedKeys[event.key];
-    if (!stroke) return;
-    event.preventDefault();
-    sendStrokes([stroke]);
-  };
-
   const refresh = () => {
     void targets.refetch();
     void gateway.refetch();
@@ -1013,7 +1017,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
     gateway.data.platform !== "macos";
 
   return (
-    <div className="vnc-page rdp-page">
+    <div ref={pageRef} className="vnc-page rdp-page">
       <div ref={workspaceRef} className="vnc-workspace">
         <div
           className={`vnc-viewer-shell${viewerExpanded ? " is-expanded" : ""}`}
@@ -1080,7 +1084,10 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
                         aria-selected={isActive}
                         className="vnc-tab-main"
                         title={`${session.target.name} · ${statusLabel(session.status)}`}
-                        onClick={() => setActive(session.id)}
+                        onClick={() => {
+                          setActive(session.id);
+                          if (isActive) focusSession(session.id);
+                        }}
                       >
                         <span
                           className={`vnc-status-dot is-${session.status}`}
@@ -1426,21 +1433,15 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
           </section>
         </div>
       </div>
-      <input
-        ref={mobileKeyboardRef}
-        className="vnc-mobile-keyboard-input"
-        type="text"
-        inputMode="text"
-        autoCapitalize="none"
-        autoCorrect="off"
-        autoComplete="off"
-        aria-label={t("RDP 远程键盘输入")}
-        onBeforeInput={handleMobileKeyboardInput}
-        onKeyDown={handleMobileKeyboardKeyDown}
-        onChange={(event) => {
-          event.currentTarget.value = "";
-        }}
-      />
+      {visible && activeConnected && (
+        <RemoteKeyboardInput
+          key={activeSession?.id}
+          inputRef={mobileKeyboardRef}
+          label={t("RDP 远程键盘输入")}
+          onCharacter={sendCharacter}
+          onStrokes={sendStrokes}
+        />
+      )}
       <VncShortcutsDrawer
         open={shortcutsOpen}
         connected={activeConnected}
@@ -1581,6 +1582,13 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
       <Modal
         title={t("登录远程电脑")}
         open={loginOpen}
+        afterClose={() => {
+          // The dialog restores its launch button when its exit animation ends.
+          // Transfer focus to the desktop only after a successful login.
+          if (visible && connectedFromDialog.current === active)
+            focusSession(connectedFromDialog.current);
+          connectedFromDialog.current = undefined;
+        }}
         zIndex={1700}
         confirmLoading={busy}
         okText={useSavedCredentials ? t("使用已保存凭据连接") : t("连接")}

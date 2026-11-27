@@ -23,7 +23,7 @@ use std::{
 use chrono::Local;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
-    QueryFilter, Set, Statement, TransactionTrait, Value as DbValue,
+    QueryFilter, QuerySelect, Set, Statement, TransactionTrait, Value as DbValue,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,7 +31,7 @@ use serde_json::Value;
 use crate::{
     errors::{ApiError, ApiResult},
     models::{
-        _entities::{recycle_bin, upload_files, users},
+        _entities::{recycle_bin, storage_buckets, storage_profiles, upload_files, users},
         system_settings,
     },
 };
@@ -135,6 +135,8 @@ pub enum Payload {
     UploadStatus {
         id: i32,
         status: String,
+        #[serde(default)]
+        archived: bool,
     },
     /// An entry removed from a list kept in a JSON setting, e.g. a static
     /// site or an AI image config; `collection` names the list.
@@ -471,6 +473,154 @@ pub async fn record(
     insert_entry(db, &deletion, &payload).await
 }
 
+type UploadLocation = (storage_profiles::Model, storage_buckets::Model);
+
+fn verify_location(
+    upload: &upload_files::Model,
+    profile: &storage_profiles::Model,
+    bucket: &storage_buckets::Model,
+) -> ApiResult<()> {
+    if profile.provider != "s3_compatible"
+        || upload.storage_bucket_id != Some(bucket.id)
+        || upload.storage_profile_id != Some(profile.id)
+        || bucket.storage_profile_id != profile.id
+        || upload.bucket.as_deref() != Some(&bucket.bucket)
+        || bucket.tenant_id != profile.tenant_id
+    {
+        return Err(ApiError::bad_request("素材的远程存储位置已更改"));
+    }
+    Ok(())
+}
+
+async fn remote_location(
+    conn: &impl ConnectionTrait,
+    upload: &upload_files::Model,
+) -> ApiResult<UploadLocation> {
+    let bucket = storage_buckets::Entity::find_by_id(
+        upload
+            .storage_bucket_id
+            .ok_or_else(|| ApiError::bad_request("file storage bucket is unavailable"))?,
+    )
+    .one(conn)
+    .await?
+    .ok_or_else(|| ApiError::bad_request("file storage bucket is unavailable"))?;
+    let profile = storage_profiles::Entity::find_by_id(bucket.storage_profile_id)
+        .one(conn)
+        .await?
+        .ok_or_else(|| ApiError::bad_request("file storage profile is unavailable"))?;
+    verify_location(upload, &profile, &bucket)?;
+    Ok((profile, bucket))
+}
+
+pub async fn delete_upload(
+    db: &DatabaseConnection,
+    id: i32,
+    actor: &users::Model,
+    remote: Option<&UploadLocation>,
+) -> ApiResult<()> {
+    let txn = db.begin().await?;
+    let upload = upload_files::Entity::find_by_id(id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+        .ok_or_else(|| ApiError::not_found("file not found"))?;
+    let previous = recycle_bin::Entity::find()
+        .filter(recycle_bin::Column::Resource.eq("uploads"))
+        .filter(recycle_bin::Column::RecordId.eq(id.to_string()))
+        .all(&txn)
+        .await?;
+    if upload.status == "deleted" {
+        for entry in &previous {
+            if let Payload::UploadStatus { archived, .. } = parse_payload(entry)? {
+                if remote.is_none() || archived {
+                    return Ok(());
+                }
+            }
+        }
+        if let Some((_, bucket)) = remote {
+            let replacement = upload_files::Entity::find()
+                .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
+                .filter(upload_files::Column::ObjectKey.eq(&upload.object_key))
+                .filter(upload_files::Column::Status.eq("active"))
+                .one(&txn)
+                .await?;
+            if replacement.is_some() {
+                return Err(ApiError::bad_request(
+                    "远程文件与删除记录不符，已保留当前对象",
+                ));
+            }
+        }
+    }
+    // Older versions only changed the status. Repeating delete archives the
+    // actual old key and replaces those status-only entries.
+    for entry in previous {
+        recycle_bin::Entity::delete_by_id(entry.id)
+            .exec(&txn)
+            .await?;
+    }
+    let entry = insert_entry(
+        &txn,
+        &Deletion::new("uploads", id, &upload.original_name, actor),
+        &Payload::UploadStatus {
+            id,
+            status: "active".into(),
+            archived: remote.is_some(),
+        },
+    )
+    .await?;
+    let key = upload.object_key.clone();
+    if let Some((profile, bucket)) = remote {
+        verify_location(&upload, profile, bucket)?;
+    }
+    let mut active: upload_files::ActiveModel = upload.into();
+    active.status = Set("deleted".into());
+    active.update(&txn).await?;
+    if let Some((profile, bucket)) = remote {
+        let dir = entry_dir(entry.id);
+        tokio::fs::create_dir_all(TRASH_DIR)
+            .await
+            .map_err(|_| ApiError::internal("无法创建回收站目录"))?;
+        tokio::fs::create_dir(&dir)
+            .await
+            .map_err(|_| ApiError::internal("无法创建回收站目录"))?;
+        let archive = dir.join("object");
+        if let Err(err) =
+            super::storage::archive_remote_object(profile, bucket, &key, &archive).await
+        {
+            let _ = tokio::fs::remove_file(&archive).await;
+            let _ = tokio::fs::remove_dir(&dir).await;
+            return Err(err);
+        }
+        if let Err(err) = super::storage::delete_object(profile, bucket, &key).await {
+            // A failed DELETE can have an ambiguous network outcome. Keep the
+            // durable copy unless we can confirm the source is still there.
+            match super::storage::object_metadata(profile, bucket, &key).await {
+                Err(check) if check.status_code() == 404 => (),
+                Ok(_) => {
+                    let _ = tokio::fs::remove_file(&archive).await;
+                    let _ = tokio::fs::remove_dir(&dir).await;
+                    return Err(err);
+                }
+                Err(check) => {
+                    tracing::error!(id, ?check, path = %archive.display(), "could not verify DELETE; retained recovery copy");
+                    return Err(err);
+                }
+            }
+        }
+        if let Err(err) = txn.commit().await {
+            if let Err(restore) =
+                super::storage::restore_remote_object(profile, bucket, &key, &archive).await
+            {
+                tracing::error!(id, path = %archive.display(), ?restore, "recover upload from retained archive");
+            }
+            return Err(err.into());
+        }
+    } else {
+        txn.commit().await?;
+    }
+    Ok(())
+}
+
 /// Moves files or folders on disk into the bin.
 pub async fn delete_files(
     db: &DatabaseConnection,
@@ -682,9 +832,14 @@ pub async fn restore(
     db: &DatabaseConnection,
     entry_id: i32,
 ) -> ApiResult<(recycle_bin::Model, RestoreHook)> {
-    let entry = find(db, entry_id).await?;
-    let payload = parse_payload(&entry)?;
     let txn = db.begin().await.map_err(|error| db_error(&error))?;
+    let entry = recycle_bin::Entity::find_by_id(entry_id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+        .ok_or_else(|| ApiError::not_found("回收站中没有这条数据"))?;
+    let payload = parse_payload(&entry)?;
+    let mut remote_restore = None;
     let hook = match &payload {
         Payload::Rows {
             tables,
@@ -696,12 +851,31 @@ pub async fn restore(
             restore_files(files)?;
             RestoreHook::None
         }
-        Payload::UploadStatus { id, status } => {
+        Payload::UploadStatus {
+            id,
+            status,
+            archived,
+        } => {
             let upload = upload_files::Entity::find_by_id(*id)
+                .lock_exclusive()
                 .one(&txn)
                 .await
                 .map_err(|error| db_error(&error))?
                 .ok_or_else(|| ApiError::bad_request("素材记录已不存在，无法恢复"))?;
+            if *archived {
+                let (profile, bucket) = remote_location(&txn, &upload).await?;
+                if upload_files::Entity::find()
+                    .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
+                    .filter(upload_files::Column::ObjectKey.eq(&upload.object_key))
+                    .filter(upload_files::Column::Status.eq("active"))
+                    .one(&txn)
+                    .await?
+                    .is_some()
+                {
+                    return Err(ApiError::bad_request("目标位置已存在同名素材"));
+                }
+                remote_restore = Some((profile, bucket, upload.object_key.clone()));
+            }
             let mut active: upload_files::ActiveModel = upload.into();
             active.status = Set(status.clone());
             active
@@ -723,6 +897,15 @@ pub async fn restore(
         .exec(&txn)
         .await
         .map_err(|error| db_error(&error))?;
+    if let Some((profile, bucket, key)) = &remote_restore {
+        super::storage::restore_remote_object(
+            profile,
+            bucket,
+            key,
+            &entry_dir(entry.id).join("object"),
+        )
+        .await?;
+    }
     txn.commit().await.map_err(|error| db_error(&error))?;
     let _ = fs::remove_dir_all(entry_dir(entry.id));
     Ok((entry, hook))
@@ -730,17 +913,45 @@ pub async fn restore(
 
 /// Permanently deletes an entry and whatever it still holds.
 pub async fn purge(db: &DatabaseConnection, entry_id: i32) -> ApiResult<recycle_bin::Model> {
-    let entry = find(db, entry_id).await?;
-    if let Ok(Payload::UploadStatus { id, .. }) = parse_payload(&entry) {
+    let txn = db.begin().await?;
+    let entry = recycle_bin::Entity::find_by_id(entry_id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+        .ok_or_else(|| ApiError::not_found("回收站中没有这条数据"))?;
+    if let Payload::UploadStatus { id, archived, .. } = parse_payload(&entry)? {
+        if !archived {
+            // Status-only entries from previous releases still have an object.
+            let upload = upload_files::Entity::find_by_id(id)
+                .lock_exclusive()
+                .one(&txn)
+                .await?;
+            if let Some(upload) =
+                upload.filter(|file| file.storage == "s3_compatible" && file.status == "deleted")
+            {
+                let (profile, bucket) = remote_location(&txn, &upload).await?;
+                let replacement = upload_files::Entity::find()
+                    .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
+                    .filter(upload_files::Column::ObjectKey.eq(&upload.object_key))
+                    .filter(upload_files::Column::Status.eq("active"))
+                    .one(&txn)
+                    .await?;
+                if replacement.is_none() {
+                    super::storage::purge_legacy_remote_object(&profile, &bucket, &upload).await?;
+                }
+            }
+        }
         upload_files::Entity::delete_by_id(id)
-            .exec(db)
+            .filter(upload_files::Column::Status.eq("deleted"))
+            .exec(&txn)
             .await
             .map_err(|error| db_error(&error))?;
     }
     recycle_bin::Entity::delete_by_id(entry.id)
-        .exec(db)
+        .exec(&txn)
         .await
         .map_err(|error| db_error(&error))?;
+    txn.commit().await?;
     let dir = entry_dir(entry.id);
     if dir.exists() {
         if let Err(error) = fs::remove_dir_all(&dir) {

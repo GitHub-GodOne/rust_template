@@ -16,7 +16,6 @@ pub struct Model {
     pub bucket: Option<String>,
     pub prefix: Option<String>,
     pub etag: Option<String>,
-    #[sea_orm(unique)]
     pub object_key: String,
     pub url: String,
     pub original_name: String,

@@ -16,6 +16,67 @@ const vnc = output.exports;
 // Values created inside the vm realm have foreign prototypes.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
+function loadInputHelper(name) {
+  const file = path.join(__dirname, "../src/pages/system/vnc", name + ".ts");
+  const { outputText } = ts.transpileModule(fs.readFileSync(file, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, { exports, setTimeout, clearTimeout,
+    require: (id) => id === "./vncInput" ? vnc : i18nRequire(id),
+  });
+  return exports;
+}
+
+test("legacy VNC paste preserves Unicode without modifying the clipboard or sending Ctrl+V", () => {
+  const { sendVncClipboard } = loadInputHelper("vncClipboard");
+  const copied = [], typed = [];
+  const peer = { clipboardPasteFrom: (s) => copied.push(s), sendKey: (k) => typed.push(k) };
+  assert.equal(sendVncClipboard(peer, "café", false), "copied");
+  assert.equal(sendVncClipboard(peer, "中🙂", true), "typed");
+  assert.equal(sendVncClipboard(peer, "中", false), "unsupported");
+  assert.equal(sendVncClipboard(peer, "中\n文", true), "unsupported");
+  assert.deepEqual(typed, [0x01004e2d, 0x0101f642]);
+  assert.deepEqual(copied, ["café"]);
+  peer._clipboardServerCapabilitiesFormats = { 1: true };
+  peer._clipboardServerCapabilitiesActions = { [1 << 27]: true };
+  assert.equal(sendVncClipboard(peer, "中🙂\n文", false), "copied");
+  assert.equal(copied.at(-1), "中🙂\n文");
+});
+
+test("soft keyboard delivers committed edits and both IME event orders once", async () => {
+  const { bindRemoteKeyboard } = loadInputHelper("remoteKeyboard");
+  const field = Object.assign(new EventTarget(), { value: "", setSelectionRange() {} });
+  const received = [];
+  const unbind = bindRemoteKeyboard(field, value => received.push(value), key => received.push(key.code));
+  const emit = (name, props) => field.dispatchEvent(Object.assign(new Event(name, {cancelable:true}), props));
+  const marker = field.value;
+  field.value += "ab";
+  emit("input", { inputType: "insertText", data: null });
+  for (const finalInput of [true, false]) {
+    emit("compositionstart");
+    field.value += "zhong";
+    emit("input", { isComposing: true });
+    emit("keydown", { key: "Enter", isComposing: true });
+    field.value = marker + "中🙂";
+    emit("compositionend", { data: "中🙂" });
+    if (finalInput) emit("input", { inputType: "insertCompositionText" });
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  emit("compositionstart");
+  field.value += "quxiao";
+  emit("compositionend", { data: "" });
+  field.value = "";
+  emit("input", { inputType: "deleteContentBackward" });
+  field.value += "\n";
+  emit("input", { inputType: "insertLineBreak" });
+  assert.equal(emit("keydown", { key: "Enter" }), false);
+  unbind();
+  field.value += "ignored";
+  emit("input");
+  assert.deepEqual(received, ["a","b","中","🙂","中","🙂","Backspace","\n","Enter"]);
+});
+
 test("typed characters map to X11 keysyms without scancodes", () => {
   assert.deepEqual(plain(vnc.charStroke("a")), { keysym: 0x61, code: "" });
   assert.deepEqual(plain(vnc.charStroke("A")), { keysym: 0x41, code: "" });

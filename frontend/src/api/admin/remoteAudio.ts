@@ -32,6 +32,7 @@ export type RemoteAudioPublicSettings = {
   has_password: boolean;
   public_path: string;
   stations?: PublicRadioStation[];
+  default_station_url?: string;
 };
 
 export type SaveRemoteAudioPublicSettings = {
@@ -43,6 +44,7 @@ export type SaveRemoteAudioPublicSettings = {
   password?: string;
   clear_password?: boolean;
   stations?: PublicRadioStation[];
+  default_station_url?: string;
 };
 
 export type RemoteAudioSessionStatus = "live" | "ended" | "failed";

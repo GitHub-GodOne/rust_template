@@ -36,6 +36,7 @@ const QUERY_KEY = ["admin-remote-audio-public-settings"];
 
 type FormValues = SaveRemoteAudioPublicSettings & {
   clear_password: boolean;
+  defaultStationIndex: number;
 };
 
 export function PublicAudioSettingsCard() {
@@ -48,6 +49,7 @@ export function PublicAudioSettingsCard() {
   const slug = Form.useWatch("slug", form) || "radio";
   const enabled = Form.useWatch("enabled", form) ?? false;
   const clearPassword = Form.useWatch("clear_password", form) ?? false;
+  const stations = Form.useWatch("stations", form) ?? [];
   const publicUrl = `${window.location.origin}/radio/${slug.trim() || "radio"}`;
 
   useEffect(() => {
@@ -61,6 +63,11 @@ export function PublicAudioSettingsCard() {
       password: "",
       clear_password: false,
       stations: query.data.stations ?? [],
+      defaultStationIndex: query.data.default_station_url
+        ? (query.data.stations ?? []).findIndex(
+            (station) => station.url === query.data.default_station_url,
+          ) + 1
+        : 0,
     });
   }, [form, query.data]);
 
@@ -104,10 +111,12 @@ export function PublicAudioSettingsCard() {
         form={form}
         layout="vertical"
         requiredMark={false}
-        onFinish={(values) =>
+        onFinish={({ defaultStationIndex, ...values }) =>
           save.mutate({
             ...values,
             password: values.password?.trim() || undefined,
+            default_station_url:
+              values.stations?.[defaultStationIndex - 1]?.url.trim() ?? "",
           })
         }
       >
@@ -193,34 +202,104 @@ export function PublicAudioSettingsCard() {
         <section className="remote-audio-station-settings">
           <Typography.Title level={5}>{t("外部收听电台")}</Typography.Title>
           <Typography.Paragraph type="secondary">
-            {t("添加其他电脑的公开收听链接。听众需要能直接访问该地址；汇总页使用 HTTPS 时，外部电台也要使用 HTTPS。各电台的密码由听众在切换后单独输入。")}
+            {t(
+              "添加其他电脑的公开收听链接。听众需要能直接访问该地址；汇总页使用 HTTPS 时，外部电台也要使用 HTTPS。各电台的密码由听众在切换后单独输入。",
+            )}
           </Typography.Paragraph>
           <Form.List name="stations">
             {(fields, { add, remove }) => (
               <>
                 {fields.map((field) => (
                   <div className="remote-audio-station-row" key={field.key}>
-                    <Form.Item name={[field.name, "name"]} label={t("电台名称")}
-                      rules={[{ required: true, whitespace: true }]}>
+                    <Form.Item
+                      name={[field.name, "name"]}
+                      label={t("电台名称")}
+                      rules={[{ required: true, whitespace: true }]}
+                    >
                       <Input maxLength={80} />
                     </Form.Item>
-                    <Form.Item name={[field.name, "url"]} label={t("公开链接")}
-                      rules={[{ validator: (_, value: string | undefined) =>
-                        parsePublicRadioUrl(value?.trim() ?? "") ? Promise.resolve()
-                          : Promise.reject(new Error(t("请输入完整的公开收听链接"))) }]}>
-                      <Input maxLength={2048} placeholder="https://example.com/radio/my-radio" />
+                    <Form.Item
+                      name={[field.name, "url"]}
+                      label={t("公开链接")}
+                      rules={[
+                        {
+                          validator: (_, value: string | undefined) =>
+                            parsePublicRadioUrl(value?.trim() ?? "")
+                              ? Promise.resolve()
+                              : Promise.reject(
+                                  new Error(t("请输入完整的公开收听链接")),
+                                ),
+                        },
+                      ]}
+                    >
+                      <Input
+                        maxLength={2048}
+                        placeholder="https://example.com/radio/my-radio"
+                      />
                     </Form.Item>
-                    <Button type="text" danger icon={<DeleteOutlined />} aria-label={t("删除电台")}
-                      onClick={() => remove(field.name)} />
+                    <Button
+                      type="text"
+                      danger
+                      icon={<DeleteOutlined />}
+                      aria-label={t("删除电台")}
+                      onClick={() => {
+                        const selected =
+                          form.getFieldValue("defaultStationIndex") ?? 0;
+                        const removed = field.name + 1;
+                        remove(field.name);
+                        form.setFieldValue(
+                          "defaultStationIndex",
+                          selected === removed
+                            ? 0
+                            : selected > removed
+                              ? selected - 1
+                              : selected,
+                        );
+                      }}
+                    />
                   </div>
                 ))}
-                <Button icon={<PlusOutlined />} disabled={fields.length >= 20}
-                  onClick={() => add({ name: "", url: "" })}>
+                <Button
+                  icon={<PlusOutlined />}
+                  disabled={fields.length >= 20}
+                  onClick={() => add({ name: "", url: "" })}
+                >
                   {t("添加电台")}
                 </Button>
               </>
             )}
           </Form.List>
+          <Form.Item
+            className="remote-audio-default-station"
+            name="defaultStationIndex"
+            initialValue={0}
+            label={t("默认电台")}
+            extra={t(
+              "访客打开公开收听页时，优先显示这个电台，仍由访客点击播放。",
+            )}
+            rules={[
+              {
+                validator: (_, index: number) =>
+                  index === 0 ||
+                  parsePublicRadioUrl(stations[index - 1]?.url?.trim() ?? "")
+                    ? Promise.resolve()
+                    : Promise.reject(
+                        new Error(t("请选择已填写有效地址的默认电台")),
+                      ),
+              },
+            ]}
+          >
+            <Select
+              options={[
+                { value: 0, label: t("本机声音") },
+                ...stations.map((station, index) => ({
+                  value: index + 1,
+                  label: station?.name?.trim() || t("外部电台 {0}", index + 1),
+                  disabled: !parsePublicRadioUrl(station?.url?.trim() ?? ""),
+                })),
+              ]}
+            />
+          </Form.Item>
         </section>
         <div className="remote-audio-public-url">
           <div>

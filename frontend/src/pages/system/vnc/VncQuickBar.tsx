@@ -34,17 +34,20 @@ import {
 const PASTE_KEYS: KeyStroke[] = [KEYS.ctrl, letterKey("v")];
 /** Gives the server time to apply the new clipboard before Ctrl+V. */
 const PASTE_DELAY_MS = 200;
+type SendClipboard = (text: string, paste?: boolean) => boolean | "typed";
 
 /** Puts `text` on the remote clipboard and presses Ctrl+V there. */
 function pasteIntoRemote(
   text: string,
-  onPasteToRemote: (text: string) => boolean,
+  onPasteToRemote: SendClipboard,
   onStrokes: (strokes: KeyStroke[]) => void,
 ) {
-  if (!onPasteToRemote(text)) {
+  const sent = onPasteToRemote(text, true);
+  if (!sent) {
     return false;
   }
-  window.setTimeout(() => onStrokes(PASTE_KEYS), PASTE_DELAY_MS);
+  if (sent !== "typed")
+    window.setTimeout(() => onStrokes(PASTE_KEYS), PASTE_DELAY_MS);
   return true;
 }
 
@@ -71,7 +74,7 @@ type QuickBarProps = {
   onToggleRightClick: () => void;
   onToggleModifier: (name: ModifierName) => void;
   onStrokes: (strokes: KeyStroke[]) => void;
-  onPasteToRemote: (text: string) => boolean;
+  onPasteToRemote: SendClipboard;
   onOpenClipboard: () => void;
   onOpenShortcuts: () => void;
   /** Toolbar name for screen readers; the RDP page passes its own. */
@@ -392,7 +395,7 @@ type ClipboardDrawerProps = {
   remoteClipboard: string;
   onClose: () => void;
   onStrokes: (strokes: KeyStroke[]) => void;
-  onPasteToRemote: (text: string) => boolean;
+  onPasteToRemote: SendClipboard;
   onTypeText: (text: string) => boolean;
 };
 

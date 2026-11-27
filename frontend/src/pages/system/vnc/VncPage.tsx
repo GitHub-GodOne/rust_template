@@ -32,20 +32,8 @@ import {
   Typography,
   message,
 } from "antd";
-import type {
-  FormEvent,
-  KeyboardEvent as ReactKeyboardEvent,
-  PointerEvent as ReactPointerEvent,
-} from "react";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   buildVncSessionWebSocketUrl,
@@ -61,16 +49,18 @@ import { PermissionButton } from "../../../components/admin/PermissionButton";
 import "./vnc.css";
 import { t } from "../../../i18n";
 import { createClientId } from "../../../utils/clientId";
+import { RemoteKeyboardInput } from "./RemoteKeyboardInput";
 import {
   RemoteClipboardDrawer,
   TrackpadCursor,
   VncQuickBar,
   VncShortcutsDrawer,
 } from "./VncQuickBar";
+import { useRemoteWorkspace } from "./useRemoteWorkspace";
 import { useVncPointerModes } from "./useVncPointerModes";
 import { prefersTrackpad, storeFlag, storedFlag } from "./viewerPrefs";
+import { sendVncClipboard } from "./vncClipboard";
 import {
-  KEYS,
   type KeyStroke,
   type ModifierName,
   charStroke,
@@ -396,26 +386,10 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   const pendingCredentialSavesRef = useRef(
     new Map<string, PendingVncCredentialSave>(),
   );
-  const mobileKeyboardRef = useRef<HTMLInputElement | null>(null);
+  const mobileKeyboardRef = useRef<HTMLTextAreaElement>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
-  // The viewer fills the space left below the admin header.
-  useLayoutEffect(() => {
-    const workspace = workspaceRef.current;
-    if (!workspace || !visible) {
-      return;
-    }
-    const measure = () => {
-      const top = Math.max(
-        0,
-        Math.round(workspace.getBoundingClientRect().top),
-      );
-      workspace.style.setProperty("--vnc-workspace-top", `${top}px`);
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [visible]);
+  const pageRef = useRemoteWorkspace(workspaceRef, visible);
 
   // Hides the admin chrome (header, dock) that would cover the remote screen.
   useEffect(() => {
@@ -1085,12 +1059,21 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   }, []);
 
   const pasteToRemote = useCallback(
-    (text: string) => {
+    (text: string, paste = false) => {
       const rfb = activeRfb();
       if (!rfb) {
         return false;
       }
-      rfb.clipboardPasteFrom(text);
+      const result = sendVncClipboard(rfb, text, paste);
+      if (result === "unsupported") {
+        message.warning(
+          t(
+            "当前 VNC 剪贴板只支持 Latin-1。可用“模拟键入”发送这段文字，换行和制表符会作为按键发送。",
+          ),
+        );
+        return false;
+      }
+      if (result === "typed") return "typed" as const;
       return true;
     },
     [activeRfb],
@@ -1119,43 +1102,6 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
     mobileKeyboardRef.current?.focus({ preventScroll: true });
   }, [activeSession]);
 
-  const handleMobileKeyboardInput = useCallback(
-    (event: FormEvent<HTMLInputElement>) => {
-      const inputEvent = event.nativeEvent as InputEvent;
-      if (inputEvent.inputType === "deleteContentBackward") {
-        event.preventDefault();
-        sendStrokes([KEYS.backspace]);
-        return;
-      }
-      if (!inputEvent.data) {
-        return;
-      }
-      event.preventDefault();
-      for (const character of Array.from(inputEvent.data)) {
-        sendCharacter(character);
-      }
-      event.currentTarget.value = "";
-    },
-    [sendCharacter, sendStrokes],
-  );
-
-  const handleMobileKeyboardKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLInputElement>) => {
-      const supportedKeys: Record<string, KeyStroke> = {
-        Enter: KEYS.enter,
-        Escape: KEYS.escape,
-        Tab: KEYS.tab,
-      };
-      const stroke = supportedKeys[event.key];
-      if (!stroke) {
-        return;
-      }
-      event.preventDefault();
-      sendStrokes([stroke]);
-    },
-    [sendStrokes],
-  );
-
   const sessionTitle = (session: VncSession, index: number) => {
     const serverSession = session.serverSessionId
       ? serverSessionsById.get(session.serverSessionId)
@@ -1167,7 +1113,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   const activeConnected = activeSession?.status === "connected";
 
   return (
-    <div className="vnc-page">
+    <div ref={pageRef} className="vnc-page">
       <div ref={workspaceRef} className="vnc-workspace">
         <div
           className={`vnc-viewer-shell${viewerExpanded ? " is-expanded" : ""}`}
@@ -1489,21 +1435,15 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
           </section>
         </div>
       </div>
-      <input
-        ref={mobileKeyboardRef}
-        className="vnc-mobile-keyboard-input"
-        type="text"
-        inputMode="text"
-        autoCapitalize="none"
-        autoCorrect="off"
-        autoComplete="off"
-        aria-label={t("VNC 远程键盘输入")}
-        onBeforeInput={handleMobileKeyboardInput}
-        onKeyDown={handleMobileKeyboardKeyDown}
-        onChange={(event) => {
-          event.currentTarget.value = "";
-        }}
-      />
+      {visible && activeConnected && (
+        <RemoteKeyboardInput
+          key={activeSession?.id}
+          inputRef={mobileKeyboardRef}
+          label={t("VNC 远程键盘输入")}
+          onCharacter={sendCharacter}
+          onStrokes={sendStrokes}
+        />
+      )}
       <Drawer
         title={t("VNC 控制")}
         open={mobileControlsOpen}

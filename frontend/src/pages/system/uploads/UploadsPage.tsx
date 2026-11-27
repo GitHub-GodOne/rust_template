@@ -40,15 +40,12 @@ import {
   Tag,
   Tooltip,
   Typography,
-  Upload,
   message,
 } from "antd";
 import type { MenuProps } from "antd";
-import type { UploadProps } from "antd";
 import type { DataNode } from "antd/es/tree";
 import {
   type Key,
-  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
@@ -76,6 +73,7 @@ import {
   importUploadObject,
   importUploadObjects,
   previewUpload,
+  readLocalUploadObject,
   renameUpload,
   updateUpload,
   updateUploadContent,
@@ -83,6 +81,7 @@ import {
 } from "../../../api/admin/uploads";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { FinderItems } from "../../../components/admin/finder/FinderItems";
+import { FinderUploadArea } from "../../../components/admin/finder/FinderUploadArea";
 import {
   FinderProgress,
   FinderShell,
@@ -99,6 +98,7 @@ import {
   useFinderHistory,
   useFinderView,
 } from "../../../components/admin/finder/useFinderHistory";
+import { useFinderUpload } from "../../../components/admin/finder/useFinderUpload";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { decodeTextBlob } from "../../../utils/textEncoding";
@@ -265,10 +265,7 @@ function isFolderMarkerObject(object: StorageObjectRecord) {
   return object.key.endsWith("/") || object.key.endsWith("/.keep");
 }
 
-function isEditableTextUpload(record: UploadRecord) {
-  if (record.status !== "active") {
-    return false;
-  }
+function isTextUpload(record: UploadRecord) {
   const mimeType = record.mime_type?.toLowerCase() ?? "";
   const extension = record.extension?.toLowerCase() ?? "";
   return (
@@ -277,6 +274,10 @@ function isEditableTextUpload(record: UploadRecord) {
     EDITABLE_UPLOAD_EXTENSIONS.has(extension) ||
     EDITABLE_UPLOAD_FILENAMES.has(record.original_name.toLowerCase())
   );
+}
+
+function isEditableTextUpload(record: UploadRecord) {
+  return record.status === "active" && isTextUpload(record);
 }
 
 function folderTreeNode(folder: StoragePrefixRecord): DataNode {
@@ -320,12 +321,6 @@ export function UploadsPage() {
   const [uploadVisibility, setUploadVisibility] = useState<
     "private" | "public"
   >("private");
-  const [uploadPercent, setUploadPercent] = useState(0);
-  const [uploadingName, setUploadingName] = useState<string>();
-  const [uploadStage, setUploadStage] = useState<ChunkUploadStage>();
-  const [uploadDragActive, setUploadDragActive] = useState(false);
-  const uploadDragDepth = useRef(0);
-  const uploadFeedbackResetTimer = useRef<number>();
   const [detail, setDetail] = useState<UploadRecord | null>(null);
   const [editing, setEditing] = useState<UploadRecord | null>(null);
   const [accessEditing, setAccessEditing] = useState<UploadRecord | null>(null);
@@ -335,6 +330,7 @@ export function UploadsPage() {
   const [treeData, setTreeData] = useState<DataNode[]>([]);
   const [expandedTreeKeys, setExpandedTreeKeys] = useState<Key[]>([""]);
   const [previewing, setPreviewing] = useState<UploadRecord | null>(null);
+  const previewRequestId = useRef(0);
   const [previewObjectUrl, setPreviewObjectUrl] = useState<string>();
   const [previewText, setPreviewText] = useState<string>();
   const [previewError, setPreviewError] = useState<string>();
@@ -368,49 +364,6 @@ export function UploadsPage() {
   );
   const editorDirty = editorContent !== editorOriginalContent;
   const editorOverLimit = editorByteSize > MAX_EDITABLE_UPLOAD_BYTES;
-
-  const resetUploadFeedback = useCallback(() => {
-    if (uploadFeedbackResetTimer.current !== undefined) {
-      window.clearTimeout(uploadFeedbackResetTimer.current);
-      uploadFeedbackResetTimer.current = undefined;
-    }
-    setUploadingName(undefined);
-    setUploadPercent(0);
-    setUploadStage(undefined);
-  }, []);
-
-  const beginUploadFeedback = useCallback((fileName: string) => {
-    if (uploadFeedbackResetTimer.current !== undefined) {
-      window.clearTimeout(uploadFeedbackResetTimer.current);
-      uploadFeedbackResetTimer.current = undefined;
-    }
-    setUploadingName(fileName);
-    setUploadPercent(0);
-    setUploadStage("preparing");
-  }, []);
-
-  const finishUploadFeedback = useCallback(() => {
-    if (uploadFeedbackResetTimer.current !== undefined) {
-      window.clearTimeout(uploadFeedbackResetTimer.current);
-    }
-    setUploadPercent(100);
-    setUploadStage("finishing");
-    uploadFeedbackResetTimer.current = window.setTimeout(() => {
-      setUploadingName(undefined);
-      setUploadPercent(0);
-      setUploadStage(undefined);
-      uploadFeedbackResetTimer.current = undefined;
-    }, 700);
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (uploadFeedbackResetTimer.current !== undefined) {
-        window.clearTimeout(uploadFeedbackResetTimer.current);
-      }
-    },
-    [],
-  );
 
   useEffect(() => {
     return () => {
@@ -558,30 +511,6 @@ export function UploadsPage() {
       }),
   });
 
-  const uploadMutation = useMutation({
-    mutationFn: (file: File) =>
-      uploadMaterial(file, {
-        storage_profile_id: profileId,
-        storage_bucket_id: bucketId,
-        prefix: prefix ?? "",
-        visibility: uploadVisibility,
-        onUploadProgress: (percent) => {
-          setUploadStage("uploading");
-          setUploadPercent(percent);
-        },
-      }),
-    onSuccess: () => {
-      message.success(t("素材已上传"));
-      finishUploadFeedback();
-      queryClient.invalidateQueries({ queryKey: ["admin-uploads"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
-    },
-    onError: (error) => {
-      const reason = error instanceof Error ? error.message : t("素材上传失败");
-      message.error(reason);
-      resetUploadFeedback();
-    },
-  });
   const updateMutation = useMutation({
     mutationFn: (values: UpdateUploadParams) =>
       updateUpload(editing?.id ?? 0, values),
@@ -662,7 +591,7 @@ export function UploadsPage() {
         object_key: object.key,
         original_name: object.name,
         mime_type: object.mime_type,
-        visibility: object.url ? "public" : "private",
+        visibility: selectedProfile?.provider !== "local" && object.url ? "public" : "private",
       }),
     onSuccess: () => {
       message.success(t("外部对象已入库"));
@@ -764,69 +693,37 @@ export function UploadsPage() {
     mutationFn: downloadUpload,
   });
 
-  const uploadProps: UploadProps = {
-    multiple: false,
-    showUploadList: false,
-    customRequest: ({ file, onSuccess, onError }) => {
-      const uploadFile = file as File;
-      uploadDragDepth.current = 0;
-      setUploadDragActive(false);
-      beginUploadFeedback(uploadFile.name);
-      if (uploadMode === "chunk") {
-        void uploadTaskManager.startChunkUpload(uploadFile, undefined, {
-          onStageChange: setUploadStage,
-          onProgress: setUploadPercent,
-          onComplete: () => {
-            finishUploadFeedback();
-            onSuccess?.("ok");
-          },
-          onPaused: resetUploadFeedback,
-          onError: (error) => {
-            resetUploadFeedback();
-            onError?.(
-              error instanceof Error ? error : new Error(t("分片上传失败")),
-            );
-          },
+  const canUpload = hasPermission("system:upload:create") && Boolean(bucketId);
+  const {
+    inputRef: uploadInput,
+    enqueueFiles,
+    progress: uploadProgress,
+  } = useFinderUpload(
+    canUpload,
+    async (file, update) => {
+      if (uploadMode === "chunk" && file.size > 0) {
+        let stage: ChunkUploadStage = "preparing";
+        let failure: unknown;
+        const outcome = await uploadTaskManager.startChunkUpload(file, undefined, {
+          onStageChange: (value) => { stage = value; },
+          onProgress: (percent) => update({ percent, stage: UPLOAD_STAGE_LABELS[stage] }),
+          onError: (error) => { failure = error; },
         });
-        return;
+        if (outcome === "paused") return "paused";
+        if (outcome === "failed") throw failure ?? new Error(t("分片上传失败"));
+      } else {
+        await uploadMaterial(file, {
+          storage_profile_id: profileId, storage_bucket_id: bucketId, prefix: prefix ?? "",
+          visibility: uploadVisibility, onUploadProgress: (percent) => update({ percent }),
+        });
       }
-      uploadMutation.mutate(uploadFile, {
-        onSuccess: () => onSuccess?.("ok"),
-        onError: (error) => onError?.(error as Error),
-      });
+      return undefined;
     },
-  };
-
-  const isUploadBusy = uploadMutation.isPending || Boolean(uploadingName);
-  const uploadStageLabel = UPLOAD_STAGE_LABELS[uploadStage ?? "preparing"];
-  const canAcceptUpload = Boolean(bucketId) && !isUploadBusy;
-  const isFileDrag = (event: ReactDragEvent<HTMLDivElement>) =>
-    Array.from(event.dataTransfer.types).includes("Files");
-  const handleUploadDragEnter = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!canAcceptUpload || !isFileDrag(event)) {
-      return;
-    }
-    event.preventDefault();
-    uploadDragDepth.current += 1;
-    setUploadDragActive(true);
-  };
-  const handleUploadDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
-    if (!canAcceptUpload || !isFileDrag(event)) {
-      return;
-    }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-  };
-  const handleUploadDragLeave = () => {
-    uploadDragDepth.current = Math.max(0, uploadDragDepth.current - 1);
-    if (uploadDragDepth.current === 0) {
-      setUploadDragActive(false);
-    }
-  };
-  const handleUploadDrop = () => {
-    uploadDragDepth.current = 0;
-    setUploadDragActive(false);
-  };
+    () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin-uploads"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
+    },
+  );
 
   const openPrefix = (nextPrefix?: string) => {
     setPrefix(nextPrefix);
@@ -862,29 +759,36 @@ export function UploadsPage() {
   const folderPrefixes = browserQuery.data?.prefixes ?? [];
 
   const openPreview = async (record: UploadRecord) => {
+    const requestId = ++previewRequestId.current;
     setPreviewing(record);
     setPreviewObjectUrl(undefined);
     setPreviewText(undefined);
     setPreviewError(undefined);
     setPreviewLoading(true);
     try {
-      const blob = await previewUpload(record.id);
-      if (isEditableTextUpload(record)) {
-        setPreviewText(await decodeTextBlob(blob));
+      const blob = record.status === "external" && record.storage_bucket_id
+        ? await readLocalUploadObject(record.storage_bucket_id, record.object_key)
+        : await previewUpload(record.id);
+      if (previewRequestId.current !== requestId) return;
+      if (isTextUpload(record) || blob.type.startsWith("text/")) {
+        const text = await decodeTextBlob(blob);
+        if (previewRequestId.current === requestId) setPreviewText(text);
       } else {
         setPreviewObjectUrl(URL.createObjectURL(blob));
       }
     } catch (error) {
+      if (previewRequestId.current !== requestId) return;
       const reason =
         error instanceof Error ? error.message : t("素材预览加载失败");
       setPreviewError(reason);
       message.error(reason);
     } finally {
-      setPreviewLoading(false);
+      if (previewRequestId.current === requestId) setPreviewLoading(false);
     }
   };
 
   const closePreview = () => {
+    previewRequestId.current++;
     setPreviewing(null);
     setPreviewObjectUrl(undefined);
     setPreviewText(undefined);
@@ -1016,8 +920,23 @@ export function UploadsPage() {
     }
   };
 
+  const saveDownload = (blob: Blob, name: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  };
+
   const downloadRecord = (record: UploadRecord) => {
     if (record.status === "external") {
+      if (record.storage === "local" && record.storage_bucket_id) {
+        void readLocalUploadObject(record.storage_bucket_id, record.object_key, true)
+          .then((blob) => saveDownload(blob, record.original_name))
+          .catch((error) => message.error(error instanceof Error ? error.message : t("下载失败")));
+        return;
+      }
       const link = publicLink(record);
       if (!link) {
         message.warning(t("外部对象未配置公开访问地址，无法直接下载"));
@@ -1031,14 +950,7 @@ export function UploadsPage() {
       return;
     }
     downloadMutation.mutate(record.id, {
-      onSuccess: (blob) => {
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = record.original_name;
-        link.click();
-        URL.revokeObjectURL(url);
-      },
+      onSuccess: (blob) => saveDownload(blob, record.original_name),
     });
   };
 
@@ -1051,7 +963,7 @@ export function UploadsPage() {
     prefix: object.prefix || null,
     etag: object.etag,
     object_key: object.key,
-    url: object.url,
+    url: selectedProfile?.provider === "local" ? "" : object.url,
     original_name: object.name,
     filename: object.name,
     extension: object.extension,
@@ -1060,7 +972,7 @@ export function UploadsPage() {
     sha256: "-",
     category: t("外部对象"),
     tags: null,
-    visibility: object.url ? "public" : "private",
+    visibility: selectedProfile?.provider !== "local" && object.url ? "public" : "private",
     status: "external",
     uploader_id: null,
     created_at: object.updated_at ?? "-",
@@ -1069,8 +981,14 @@ export function UploadsPage() {
 
   const openExternalPreview = (object: ExternalObjectRow) => {
     const record = externalObjectRecord(object);
+    if (record.storage === "local" && record.storage_bucket_id) {
+      if (hasPermission("system:upload:download")) void openPreview(record);
+      return;
+    }
+    previewRequestId.current++;
     const link = publicLink(record);
     setPreviewing(record);
+    setPreviewText(undefined);
     setPreviewObjectUrl(link ?? undefined);
     setPreviewError(
       link
@@ -1174,6 +1092,10 @@ export function UploadsPage() {
             onClick: () =>
               Modal.confirm({
                 title: t("确认删除素材？"),
+                content:
+                  record.storage === "s3_compatible"
+                    ? t("远程文件将从存储桶移除，可在回收站保留期内恢复。")
+                    : undefined,
                 okText: t("删除"),
                 okButtonProps: { danger: true },
                 cancelText: t("取消"),
@@ -1188,25 +1110,25 @@ export function UploadsPage() {
   const externalMenuItems = (object: ExternalObjectRow) => {
     const record = externalObjectRecord(object);
     const items: MenuProps["items"] = [
-      {
+      record.storage !== "local" || hasPermission("system:upload:download") ? {
         key: "open-preview",
         icon: <EyeOutlined />,
         label: t("预览"),
         onClick: () => openExternalPreview(object),
-      },
+      } : null,
       { type: "divider" },
-      {
+      record.storage === "local" ? null : {
         key: "copy-link",
         icon: <LinkOutlined />,
         label: t("复制链接"),
         onClick: () => copyLink(record),
       },
-      {
+      record.storage !== "local" || hasPermission("system:upload:download") ? {
         key: "download",
         icon: <CloudDownloadOutlined />,
         label: t("下载"),
         onClick: () => downloadRecord(record),
-      },
+      } : null,
       hasPermission("system:upload:create")
         ? {
             key: "import",
@@ -1394,7 +1316,6 @@ export function UploadsPage() {
     })),
   ];
   const managedTotal = uploadsQuery.data?.total ?? files.length;
-  const canUpload = hasPermission("system:upload:create") && Boolean(bucketId);
 
   const openItem = (key: string) => {
     if (key.startsWith("d:")) {
@@ -1442,11 +1363,9 @@ export function UploadsPage() {
     {
       key: "upload",
       icon: <CloudUploadOutlined />,
-      label: (
-        <Upload {...uploadProps} disabled={isUploadBusy}>
-          <span className="finder-menu-upload">{t("上传文件")}</span>
-        </Upload>
-      ),
+      label: t("上传文件"),
+      disabled: !canUpload,
+      onClick: () => uploadInput.current?.click(),
     },
     { type: "divider" },
     {
@@ -1730,52 +1649,45 @@ export function UploadsPage() {
           )
         }
         overlay={
-          uploadingName ? (
+          uploadProgress ? (
             <FinderProgress
-              name={uploadingName}
-              stage={uploadStageLabel}
-              percent={uploadPercent}
+              name={uploadProgress.name}
+              stage={uploadProgress.stage}
+              percent={uploadProgress.percent}
+              batch={uploadProgress}
             />
           ) : null
         }
       >
-        <div
-          className={`finder-drop${uploadDragActive ? " is-dragging" : ""}`}
-          onDragEnter={handleUploadDragEnter}
-          onDragOver={handleUploadDragOver}
-          onDragLeave={handleUploadDragLeave}
-          onDrop={handleUploadDrop}
+        <FinderUploadArea
+          enabled={canUpload}
+          inputRef={uploadInput}
+          onFiles={enqueueFiles}
         >
-          <Upload.Dragger
-            {...uploadProps}
-            openFileDialogOnClick={false}
-            disabled={!canUpload || isUploadBusy}
-          >
-            <FinderItems
-              items={finderItems}
-              view={view}
-              loading={uploadsQuery.isLoading || browserQuery.isLoading}
-              selectedKey={selectedKey}
-              onSelect={setSelectedKey}
-              onOpen={openItem}
-              menuItems={itemMenu}
-              empty={
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={
-                    !bucketId
-                      ? t("请选择左侧的存储和桶")
-                      : keyword
-                        ? t("没有匹配的素材")
-                        : canUpload
-                          ? t("空文件夹，可拖拽文件到这里上传")
-                          : t("空文件夹")
-                  }
-                />
-              }
-            />
-          </Upload.Dragger>
-        </div>
+          <FinderItems
+            items={finderItems}
+            view={view}
+            loading={uploadsQuery.isLoading || browserQuery.isLoading}
+            selectedKey={selectedKey}
+            onSelect={setSelectedKey}
+            onOpen={openItem}
+            menuItems={itemMenu}
+            empty={
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description={
+                  !bucketId
+                    ? t("请选择左侧的存储和桶")
+                    : keyword
+                      ? t("没有匹配的素材")
+                      : canUpload
+                        ? t("空文件夹，可拖拽文件到这里上传")
+                        : t("空文件夹")
+                }
+              />
+            }
+          />
+        </FinderUploadArea>
       </FinderShell>
       <Drawer
         title={t("素材详情")}
@@ -1853,12 +1765,12 @@ export function UploadsPage() {
         footer={
           previewing ? (
             <Space wrap className="material-preview-actions">
-              <Button
+              {(previewing.status !== "external" || previewing.storage !== "local") && <Button
                 icon={<LinkOutlined />}
                 onClick={() => copyLink(previewing)}
               >
                 {t("复制公开链接")}
-              </Button>
+              </Button>}
               <PermissionButton
                 icon={<CloudDownloadOutlined />}
                 permission="system:upload:download"
@@ -1867,7 +1779,7 @@ export function UploadsPage() {
               >
                 {t("下载")}
               </PermissionButton>
-              {isEditableTextUpload(previewing) ? (
+              {previewing.status !== "external" && isEditableTextUpload(previewing) ? (
                 <PermissionButton
                   icon={<FileTextOutlined />}
                   permission="system:upload:update"
@@ -2139,14 +2051,16 @@ export function UploadsPage() {
               ]}
             />
           </Form.Item>
-          <Form.Item name="status" label={t("状态")}>
-            <Select
-              options={[
-                { value: "active", label: t("正常") },
-                { value: "deleted", label: t("已删除") },
-              ]}
-            />
-          </Form.Item>
+          {editing?.storage !== "s3_compatible" && (
+            <Form.Item name="status" label={t("状态")}>
+              <Select
+                options={[
+                  { value: "active", label: t("正常") },
+                  { value: "deleted", label: t("已删除") },
+                ]}
+              />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
     </div>

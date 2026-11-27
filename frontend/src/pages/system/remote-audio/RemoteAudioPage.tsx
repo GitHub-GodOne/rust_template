@@ -16,6 +16,7 @@ import {
   Slider,
   Space,
   Tag,
+  Tabs,
   Tooltip,
   Typography,
 } from "antd";
@@ -39,6 +40,7 @@ import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { useRemoteAudioStore } from "../../../stores/remoteAudio";
 import { PublicAudioSettingsCard } from "./PublicAudioSettingsCard";
+import { MusicRadioCard } from "./MusicRadioCard";
 import "./remoteAudio.css";
 
 const QUALITY_KEY = "gpt-images-admin-remote-audio-quality";
@@ -450,11 +452,12 @@ function SessionsCard() {
 export function RemoteAudioPage() {
   return (
     <CrudPage title={t("远程音频")} className="remote-audio-page">
-      <div className="remote-audio-layout">
-        <ListenCard />
-        <PublicAudioSettingsCard />
-        <SessionsCard />
-      </div>
+      <Tabs className="remote-audio-tabs" defaultActiveKey="local" items={[
+        { key: "local", label: t("本机声音"), children: <ListenCard /> },
+        { key: "music", label: t("音乐电台"), children: <MusicRadioCard /> },
+        { key: "public", label: t("公开与外部电台"), children: <PublicAudioSettingsCard /> },
+        { key: "sessions", label: t("收听记录"), children: <SessionsCard /> },
+      ]} />
     </CrudPage>
   );
 }

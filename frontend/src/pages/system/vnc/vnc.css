@@ -292,7 +292,12 @@ body.vnc-viewer-expanded .admin-content {
 	}
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+	.vnc-workspace .vnc-viewer-shell.is-expanded {
+		position: static;
+		height: 100%;
+	}
+
 	body.vnc-viewer-open .admin-header,
 	body.vnc-viewer-open .admin-tabs-bar,
 	body.vnc-viewer-open .admin-dock,
@@ -577,7 +582,7 @@ body.vnc-viewer-open .admin-content {
 	white-space: pre-wrap;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
 	/* Phones always get the bar: it is the only way to reach these keys. */
 	.vnc-quickbar-shell.is-collapsed {
 		display: block;

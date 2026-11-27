@@ -377,16 +377,18 @@ export function FinderProgress({
   name,
   stage,
   percent,
+  batch,
 }: {
   name: string;
   stage?: string;
   percent: number;
+  batch?: { index: number; total: number };
 }) {
   return (
     <div className="finder-progress" aria-live="polite">
       <Spin size="small" />
       <span className="finder-progress-name" title={name}>
-        {name}
+        {batch && batch.total > 1 ? `${batch.index}/${batch.total} · ${name}` : name}
       </span>
       <span className="finder-progress-percent">{percent}%</span>
       <span className="finder-progress-stage">{stage ?? t("正在上传")}</span>

@@ -10,6 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 loco-rs = { workspace = true }
+object_store = { version = "0.11", default-features = false }
 
 
 [dependencies.sea-orm-migration]

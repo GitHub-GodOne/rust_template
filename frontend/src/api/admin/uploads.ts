@@ -355,3 +355,12 @@ export async function previewUpload(id: number) {
   });
   return response.data as Blob;
 }
+
+export async function readLocalUploadObject(bucketId: number, key: string, download = false) {
+  const response = await apiClient.get<Blob>("/admin/uploads/local-content", {
+    params: { storage_bucket_id: bucketId, object_key: key, download },
+    responseType: "blob",
+    timeout: 0,
+  });
+  return response.data;
+}

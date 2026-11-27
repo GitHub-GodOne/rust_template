@@ -74,3 +74,4 @@ pub mod work_order_assignments;
 pub mod work_order_attachments;
 pub mod work_order_comments;
 pub mod work_orders;
+pub mod music_radio_stations;
