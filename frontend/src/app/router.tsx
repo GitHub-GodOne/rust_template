@@ -18,6 +18,7 @@ import { BackupsPage } from "../pages/system/backups/BackupsPage";
 import { CertificatesPage } from "../pages/system/certificates/CertificatesPage";
 import { ChatMessagesPage } from "../pages/system/chat-messages/ChatMessagesPage";
 import { CommandsPage } from "../pages/system/commands/CommandsPage";
+import { ArticleEditorPage } from "../pages/system/content/ArticleEditorPage";
 import { ContentPage } from "../pages/system/content/ContentPage";
 import { DatabasePage } from "../pages/system/database/DatabasePage";
 import { DdnsPage } from "../pages/system/ddns/DdnsPage";
@@ -50,6 +51,7 @@ import { UploadTasksPage } from "../pages/system/upload-tasks/UploadTasksPage";
 import { UploadsPage } from "../pages/system/uploads/UploadsPage";
 import { UsersPage } from "../pages/system/users/UsersPage";
 import { WorkOrdersPage } from "../pages/system/work-orders/WorkOrdersPage";
+import { reportError } from "../utils/diagnostics";
 import { useAuthStore } from "../stores/auth";
 
 function SetupBoundary({ children }: { children: ReactNode }) {
@@ -122,6 +124,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
           roles: session.roles,
           permissions: session.permissions,
           menus: session.menus,
+          desktopCatalog: session.desktop_catalog,
           tenant: session.tenant ?? null,
           departments: session.departments,
           currentDepartment: session.current_department ?? null,
@@ -131,6 +134,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
       })
       .catch((error: unknown) => {
         if (mounted) {
+          reportError(error);
           setSessionError(
             error instanceof Error ? error.message : t("暂时无法连接服务器"),
           );
@@ -542,6 +546,22 @@ export function AppRouter() {
             element={
               <RequirePermission permission="system:payment_order:list">
                 <PaymentsPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="system/content/articles/new"
+            element={
+              <RequirePermission permission="system:content_article:create">
+                <ArticleEditorPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="system/content/articles/:id/edit"
+            element={
+              <RequirePermission permission="system:content_article:update">
+                <ArticleEditorPage />
               </RequirePermission>
             }
           />

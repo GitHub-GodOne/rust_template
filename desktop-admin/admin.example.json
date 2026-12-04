@@ -1,0 +1,4 @@
+{
+  "server_url": "http://localhost:5155",
+  "database_url": "postgres://postgres@localhost:5432/gtp_images_development"
+}

@@ -26,7 +26,6 @@ import {
   Button,
   Dropdown,
   Empty,
-  Form,
   Grid,
   Input,
   InputNumber,
@@ -64,11 +63,13 @@ import {
   updateStaticSite,
   uploadStaticFile,
 } from "../../../api/admin/staticHosting";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StandardTablePagination } from "../../../components/admin/StandardTablePagination";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 import { fileIcon, formatBytes } from "../uploads/uploadTaskManager";
 import "./static-hosting.css";
 import { t } from "../../../i18n";
@@ -484,7 +485,10 @@ export function StaticHostingPage() {
       refresh();
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("保存站点失败"));
+      reportError(
+        error instanceof Error ? error.message : t("保存站点失败"),
+        error,
+      );
     },
   });
 
@@ -497,7 +501,10 @@ export function StaticHostingPage() {
       refresh();
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("删除站点失败"));
+      reportError(
+        error instanceof Error ? error.message : t("删除站点失败"),
+        error,
+      );
     },
   });
 
@@ -518,7 +525,10 @@ export function StaticHostingPage() {
       refresh();
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("创建目录失败"));
+      reportError(
+        error instanceof Error ? error.message : t("创建目录失败"),
+        error,
+      );
     },
   });
 
@@ -537,7 +547,10 @@ export function StaticHostingPage() {
       refresh();
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("删除失败"));
+      reportError(
+        error instanceof Error ? error.message : t("删除失败"),
+        error,
+      );
     },
   });
 
@@ -582,17 +595,17 @@ export function StaticHostingPage() {
       await navigator.clipboard.writeText(absoluteUrl(path));
       message.success(t("链接已复制"));
     } catch {
-      message.error(t("复制失败，请检查浏览器权限"));
+      reportError(t("复制失败，请检查浏览器权限"));
     }
   };
 
   const uploadEntries = async (rawEntries: UploadEntry[]) => {
     if (!canUpload) {
-      message.error(t("当前账号没有上传静态托管文件的权限"));
+      reportError(t("当前账号没有上传静态托管文件的权限"));
       return;
     }
     if (!selectedSiteKey) {
-      message.error(t("请先选择静态站点"));
+      reportError(t("请先选择静态站点"));
       return;
     }
     if (uploadState.active) {
@@ -604,7 +617,7 @@ export function StaticHostingPage() {
       return;
     }
     if (entries.length > MAX_UPLOAD_FILES) {
-      message.error(t("单次最多上传 {0} 个文件", MAX_UPLOAD_FILES));
+      reportError(t("单次最多上传 {0} 个文件", MAX_UPLOAD_FILES));
       return;
     }
 
@@ -654,7 +667,7 @@ export function StaticHostingPage() {
     setUploadState({ active: false, completed, failed, total: entries.length });
     refresh();
     if (failed > 0) {
-      message.error(
+      reportError(
         t("{0} 个文件上传失败：{1}", failed, firstError ?? t("请检查文件路径")),
       );
     } else {
@@ -712,8 +725,9 @@ export function StaticHostingPage() {
       const entries = await collectDroppedFiles(event.dataTransfer);
       await uploadEntries(entries);
     } catch (error) {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("读取拖拽文件夹失败"),
+        error,
       );
     }
   };

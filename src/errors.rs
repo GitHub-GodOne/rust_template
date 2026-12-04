@@ -86,7 +86,13 @@ impl IntoResponse for ApiError {
 
 impl From<Error> for ApiError {
     fn from(err: Error) -> Self {
-        tracing::error!(error = err.to_string(), "request failed");
+        tracing::error!(
+            trace_id = crate::middleware::access_log::request_id()
+                .as_deref()
+                .unwrap_or("-"),
+            error = err.to_string(),
+            "request failed"
+        );
         Self::internal("request failed")
     }
 }
@@ -97,7 +103,13 @@ impl From<ModelError> for ApiError {
             ModelError::EntityNotFound => Self::bad_request("entity not found"),
             ModelError::EntityAlreadyExists => Self::bad_request("entity already exists"),
             _ => {
-                tracing::error!(error = err.to_string(), "model operation failed");
+                tracing::error!(
+                    trace_id = crate::middleware::access_log::request_id()
+                        .as_deref()
+                        .unwrap_or("-"),
+                    error = err.to_string(),
+                    "model operation failed"
+                );
                 Self::internal("model operation failed")
             }
         }
@@ -106,7 +118,13 @@ impl From<ModelError> for ApiError {
 
 impl From<DbErr> for ApiError {
     fn from(err: DbErr) -> Self {
-        tracing::error!(error = err.to_string(), "database operation failed");
+        tracing::error!(
+            trace_id = crate::middleware::access_log::request_id()
+                .as_deref()
+                .unwrap_or("-"),
+            error = err.to_string(),
+            "database operation failed"
+        );
         Self::internal("database operation failed")
     }
 }

@@ -20,7 +20,6 @@ import {
   Card,
   Descriptions,
   Drawer,
-  Form,
   Image,
   Input,
   InputNumber,
@@ -58,11 +57,13 @@ import {
   fetchStorageProfiles,
 } from "../../../api/admin/storage";
 import { type UploadRecord, fetchUploads } from "../../../api/admin/uploads";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
+import { reportError } from "../../../utils/diagnostics";
 
 const sizeOptions = [
   { value: "1024x1024", label: "1024 x 1024" },
@@ -419,8 +420,9 @@ export function AiImagesPage() {
                 const blob = await previewAiImageGeneration(record.id);
                 setPreviewObjectUrl(URL.createObjectURL(blob));
               } catch (error) {
-                message.error(
+                reportError(
                   error instanceof Error ? error.message : t("预览失败"),
+                  error,
                 );
               } finally {
                 setPreviewLoading(false);
@@ -444,8 +446,9 @@ export function AiImagesPage() {
                   URL.revokeObjectURL(url);
                 })
                 .catch((error) => {
-                  message.error(
+                  reportError(
                     error instanceof Error ? error.message : t("下载失败"),
+                    error,
                   );
                 });
             }}
@@ -805,10 +808,11 @@ export function AiImagesPage() {
                               );
                               setPreviewObjectUrl(URL.createObjectURL(blob));
                             } catch (error) {
-                              message.error(
+                              reportError(
                                 error instanceof Error
                                   ? error.message
                                   : t("预览失败"),
+                                error,
                               );
                             } finally {
                               setPreviewLoading(false);

@@ -10,7 +10,6 @@ import {
   Button,
   Drawer,
   Empty,
-  Form,
   Input,
   List,
   Modal,
@@ -22,8 +21,10 @@ import {
   message,
 } from "antd";
 import { useState } from "react";
+import { Form } from "../../../components/Form";
 import { t } from "../../../i18n";
 import { createClientId } from "../../../utils/clientId";
+import { reportError } from "../../../utils/diagnostics";
 import {
   MAX_SSH_COMMANDS,
   MAX_SSH_COMMAND_LENGTH,
@@ -97,7 +98,7 @@ export function SshCommandsDrawer({
 
   const save = async (next: SshQuickCommand[]) => {
     if (!fitsPreferenceLimit(next)) {
-      message.error(t("命令内容过多，请删除部分命令后再保存"));
+      reportError(t("命令内容过多，请删除部分命令后再保存"));
       return false;
     }
     return onSave(next);

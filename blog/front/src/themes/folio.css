@@ -1,0 +1,151 @@
+:root[data-theme="folio"] {
+  --paper: #e9eaee;
+  --card: #fff;
+  --ink: #242934;
+  --muted: #5f6979;
+  --accent: #355d94;
+  --soft: #edf2f8;
+  --line: #d9dee6;
+  --title: var(--sans);
+  --radius: 3px;
+}
+:root[data-theme="folio"][data-mode="dark"] {
+  --paper: #181b21;
+  --card: #21262e;
+  --ink: #e8edf6;
+  --muted: #aab5c5;
+  --accent: #a5c6ff;
+  --soft: #303c50;
+  --line: #3b4655;
+}
+[data-theme="folio"] .site-header {
+  background: #24272e;
+  color: #fafbff;
+  --muted: #c6cbd4;
+  --accent: #c9dbff;
+  --line: #596070;
+  --paper: #363a42;
+  --soft: #414650;
+}
+[data-theme="folio"] .header-inner {
+  height: 59px;
+}
+[data-theme="folio"] .brand-mark {
+  color: #243149;
+}
+.folio-home,
+.folio-archive,
+.folio-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 3.1fr) minmax(195px, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+.folio-sheet,
+.folio-aside > section,
+.folio-aside .edition-contents {
+  background: var(--card);
+  box-shadow: 0 2px 9px #15192a12;
+  border: 1px solid var(--line);
+}
+.folio-sheet {
+  padding: clamp(18px, 3.3vw, 50px);
+  min-width: 0;
+}
+.folio-title,
+.folio-aside h2,
+.folio-byline,
+.folio-read {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.folio-title {
+  gap: 14px;
+  color: var(--accent);
+}
+.folio-title h1,
+.folio-archive h1 {
+  font: 600 clamp(30px, 3.6vw, 47px) / 1.2 var(--title);
+  letter-spacing: -.04em;
+}
+.folio-entry,
+.folio-archive .folio-sheet > section {
+  border-top: 1px solid var(--line);
+  padding: 25px 0 18px;
+}
+.folio-entry h2,
+.folio-archive .folio-sheet > section h2 {
+  font-size: clamp(20px, 2vw, 27px);
+  font-weight: 580;
+  color: var(--accent);
+}
+.folio-byline {
+  margin: 8px 0;
+  color: var(--muted);
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.folio-byline > span {
+  background: var(--soft);
+  padding: 1px 7px;
+  border-radius: 3px;
+}
+.folio-entry p {
+  margin: 13px 0;
+  line-height: 1.8;
+}
+.folio-read {
+  margin-left: auto;
+  width: max-content;
+  color: var(--accent);
+  font-size: 13px;
+}
+.folio-entry a:hover,
+.folio-aside li a:hover {
+  text-decoration: underline;
+}
+.folio-aside {
+  display: grid;
+  gap: 16px;
+  position: sticky;
+  top: 16px;
+}
+.folio-aside > section {
+  padding: 16px;
+}
+.folio-aside h2 {
+  font-weight: 650;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+  margin-bottom: 8px;
+}
+.folio-aside ul {
+  padding-left: 16px;
+  list-style: square;
+  color: var(--accent);
+  font-size: 14px;
+}
+.folio-aside li {
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+.folio-detail .edition-heading {
+  margin-top: 22px;
+}
+.folio-detail .reading-column {
+  max-width: none;
+}
+@media (max-width: 780px) {
+  .folio-home,
+  .folio-archive,
+  .folio-detail {
+    grid-template-columns: 1fr;
+  }
+  .folio-aside {
+    position: static;
+  }
+  .folio-read {
+    min-height: 44px;
+  }
+}

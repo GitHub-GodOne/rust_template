@@ -1,3 +1,4 @@
+import { reportError } from "../../../utils/diagnostics";
 import { ClearOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -61,7 +62,7 @@ export function RetentionPanel({
       );
     },
     onError: (error) =>
-      message.error(error instanceof Error ? error.message : t("保存失败")),
+      reportError(error instanceof Error ? error.message : t("保存失败"), error),
   });
 
   const purge = useMutation({
@@ -76,7 +77,7 @@ export function RetentionPanel({
       queryClient.invalidateQueries({ queryKey: ["admin-logs"] });
     },
     onError: (error) =>
-      message.error(error instanceof Error ? error.message : t("清理失败")),
+      reportError(error instanceof Error ? error.message : t("清理失败"), error),
   });
 
   const last = status?.last_cleanup;

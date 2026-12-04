@@ -10,6 +10,7 @@ use crate::{
 
 pub mod ai_images;
 pub mod backups;
+pub mod blog;
 pub mod certificates;
 pub mod chat_messages;
 pub mod commands;
@@ -224,6 +225,7 @@ fn core_routes(routes: Routes) -> Routes {
             "/api/admin/departments",
             get(departments::list).post(departments::create),
         )
+        .add("/api/admin/departments/lookup", get(departments::lookup))
         .add(
             "/api/admin/departments/{id}",
             get(departments::get)
@@ -301,6 +303,7 @@ fn operations_infrastructure_routes(routes: Routes) -> Routes {
             "/api/admin/backups/{id}",
             get(backups::get).delete(backups::delete),
         )
+        .add("/api/admin/backups/{id}/archive", get(backups::archive_info))
         .add("/api/admin/backups/{id}/deliver", post(backups::deliver))
         .add(
             "/api/admin/backups/{id}/restores",
@@ -527,6 +530,15 @@ fn payment_routes(routes: Routes) -> Routes {
 
 fn content_routes(routes: Routes) -> Routes {
     routes
+        .add(
+            "/api/admin/blog-appearance",
+            get(blog::get_appearance).put(blog::save_appearance),
+        )
+        .add("/api/admin/blog-comments", get(blog::list_comments))
+        .add(
+            "/api/admin/blog-comments/{id}/review",
+            put(blog::review_comment),
+        )
         .add(
             "/api/admin/content-categories",
             get(content::list_categories).post(content::create_category),
@@ -809,13 +821,36 @@ fn remote_audio_routes(routes: Routes) -> Routes {
         .allow_headers([axum::http::header::CONTENT_TYPE]);
     routes
         .add("/api/admin/remote-audio/status", get(remote_audio::status))
-        .add("/api/admin/remote-audio/music", get(music_radio::list).post(music_radio::create))
-        .add("/api/admin/remote-audio/music/{slug}", put(music_radio::update).delete(music_radio::remove))
-        .add("/api/admin/remote-audio/music-materials", get(music_radio::materials))
-        .add("/api/admin/remote-audio/music-materials/locations", get(music_radio::material_locations))
-        .add("/api/public/remote-audio/music/{slug}", get(music_radio::info).layer(public_radio_cors.clone()))
-        .add("/api/public/remote-audio/music/{slug}/tune", get(music_radio::now).post(music_radio::tune).layer(public_radio_cors.clone()))
-        .add("/api/public/remote-audio/music/{slug}/media/{id}", get(music_radio::media))
+        .add(
+            "/api/admin/remote-audio/music",
+            get(music_radio::list).post(music_radio::create),
+        )
+        .add(
+            "/api/admin/remote-audio/music/{slug}",
+            put(music_radio::update).delete(music_radio::remove),
+        )
+        .add(
+            "/api/admin/remote-audio/music-materials",
+            get(music_radio::materials),
+        )
+        .add(
+            "/api/admin/remote-audio/music-materials/locations",
+            get(music_radio::material_locations),
+        )
+        .add(
+            "/api/public/remote-audio/music/{slug}",
+            get(music_radio::info).layer(public_radio_cors.clone()),
+        )
+        .add(
+            "/api/public/remote-audio/music/{slug}/tune",
+            get(music_radio::now)
+                .post(music_radio::tune)
+                .layer(public_radio_cors.clone()),
+        )
+        .add(
+            "/api/public/remote-audio/music/{slug}/media/{id}",
+            get(music_radio::media),
+        )
         .add(
             "/api/admin/remote-audio/public-settings",
             get(remote_audio::public_settings).put(remote_audio::update_public_settings),
@@ -1098,7 +1133,10 @@ fn upload_routes(routes: Routes) -> Routes {
                 .delete(uploads::delete),
         )
         .add("/api/admin/uploads/browser", get(uploads::browser))
-        .add("/api/admin/uploads/local-content", get(uploads::local_content))
+        .add(
+            "/api/admin/uploads/local-content",
+            get(uploads::local_content),
+        )
         .add("/api/admin/uploads/folders", post(uploads::create_folder))
         .add("/api/admin/uploads/files", post(uploads::create_file))
         .add(

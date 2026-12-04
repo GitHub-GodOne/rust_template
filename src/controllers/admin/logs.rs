@@ -26,6 +26,7 @@ pub struct LogQueryParams {
     pub page: Option<u64>,
     pub page_size: Option<u64>,
     pub keyword: Option<String>,
+    pub trace_id: Option<String>,
     pub level: Option<String>,
     pub log_type: Option<String>,
     pub module: Option<String>,
@@ -123,6 +124,11 @@ fn parse_time(value: Option<&str>, field: &str) -> ApiResult<Option<DateTime<Fix
 /// Logs matching the list filters (shared by the list and the export).
 fn filtered_query(params: &LogQueryParams) -> ApiResult<Select<operation_logs::Entity>> {
     let mut query = operation_logs::Entity::find();
+    if let Some(id) = params.trace_id.as_deref() {
+        let id = uuid::Uuid::parse_str(id.trim())
+            .map_err(|_| ApiError::bad_request("流水号格式不正确"))?;
+        query = query.filter(operation_logs::Column::TraceId.eq(id.to_string()));
+    }
     let start = parse_time(params.start_time.as_deref(), "开始时间")?;
     let end = parse_time(params.end_time.as_deref(), "结束时间")?;
     if let (Some(start), Some(end)) = (start, end) {
@@ -144,6 +150,7 @@ fn filtered_query(params: &LogQueryParams) -> ApiResult<Select<operation_logs::E
     {
         query = query.filter(
             Condition::any()
+                .add(operation_logs::Column::TraceId.eq(keyword))
                 .add(operation_logs::Column::Message.contains(keyword))
                 .add(operation_logs::Column::Module.contains(keyword))
                 .add(operation_logs::Column::Action.contains(keyword))
@@ -319,6 +326,7 @@ pub fn csv_field(value: &str) -> String {
 
 fn type_label(log_type: &str) -> &str {
     match log_type {
+        "desktop" => "桌面诊断",
         "request" => "接口请求",
         "login" => "登录",
         "operation" => "操作",

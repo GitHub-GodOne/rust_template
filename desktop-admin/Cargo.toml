@@ -1,0 +1,30 @@
+[package]
+name = "gpt-images-desktop-admin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+workspace = "../desktop"
+publish = false
+
+[dependencies]
+desktop-http = { path = "../desktop/http" }
+desktop-theme = { path = "../desktop/theme" }
+desktop-schema = { path = "schema" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+eframe = { version = "=0.32.3", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland", "accesskit"] }
+wgpu = { version = "25", default-features = false, features = ["dx12", "metal", "vulkan", "wgsl"] }
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+hex = "0.4"
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[dev-dependencies]
+tiny_http = "0.12"
+
+[target.'cfg(windows)'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

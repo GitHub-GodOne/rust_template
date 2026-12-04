@@ -1,3 +1,4 @@
+import { reportError } from "../../../utils/diagnostics";
 import {
   AppstoreOutlined,
   ArrowDownOutlined,
@@ -162,7 +163,7 @@ export function DockSettingsPage() {
       if (!dockVisible && draft.enabled) toggleDockVisible();
       message.success(t("Dock 设置已保存"));
     } catch (error) {
-      message.error(error instanceof Error ? error.message : t("保存失败"));
+      reportError(error instanceof Error ? error.message : t("保存失败"), error);
     } finally {
       setSaving(false);
     }
@@ -175,7 +176,7 @@ export function DockSettingsPage() {
       setDraft(DEFAULT_DOCK_CONFIG);
       message.success(t("已恢复默认 Dock"));
     } catch (error) {
-      message.error(error instanceof Error ? error.message : t("恢复失败"));
+      reportError(error instanceof Error ? error.message : t("恢复失败"), error);
     }
   };
 

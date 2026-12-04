@@ -63,8 +63,18 @@ pub struct BackupRecord {
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RestoreBackupParams {
+    /// Absent selects a full restore. An empty selection is rejected.
+    #[serde(default, deserialize_with = "deserialize_selection")]
+    pub table_ids: Option<Vec<u32>>,
     pub confirm_phrase: String,
+}
+
+fn deserialize_selection<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<u32>>, D::Error> {
+    Vec::<u32>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
@@ -77,9 +87,15 @@ pub struct CreateBackupParams {
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BackupDestinationRecord {
+    pub kind: String,
     pub id: String,
     pub name: Option<String>,
     pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct DeliverBackupParams {
+    pub delivery_targets: Vec<String>,
 }
 
 #[utoipa::path(
@@ -91,18 +107,51 @@ pub struct BackupDestinationRecord {
 )]
 #[debug_handler]
 pub async fn destinations(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:backup:list").await?;
-    let destinations = telegram_destination_summaries(&ctx.db).await?;
-    Ok(responses::ok(
-        destinations
-            .into_iter()
-            .map(|destination| BackupDestinationRecord {
-                id: destination.id,
-                name: destination.name,
-                enabled: destination.enabled,
-            })
-            .collect::<Vec<_>>(),
-    ))
+    let actor = authorize(&ctx, &auth, "system:backup:list").await?;
+    let mut result: Vec<_> = telegram_destination_summaries(&ctx.db)
+        .await?
+        .into_iter()
+        .map(|d| BackupDestinationRecord {
+            kind: "telegram".into(),
+            id: d.id,
+            name: d.name,
+            enabled: d.enabled,
+        })
+        .collect();
+    use crate::models::{
+        _entities::{storage_buckets, storage_profiles},
+        rbac,
+    };
+    if rbac::user_has_permission(&ctx.db, actor.id, "system:upload:create").await? {
+        let scope = rbac::resolve_data_scope(&ctx.db, &actor).await?;
+        let profiles =
+            super::storage_profiles::apply_profile_scope(storage_profiles::Entity::find(), &scope)
+                .filter(storage_profiles::Column::Enabled.eq(true))
+                .all(&ctx.db)
+                .await?;
+        let profiles: std::collections::BTreeMap<_, _> =
+            profiles.into_iter().map(|p| (p.id, p)).collect();
+        let buckets = storage_buckets::Entity::find()
+            .filter(storage_buckets::Column::StorageProfileId.is_in(profiles.keys().copied()))
+            .filter(storage_buckets::Column::Enabled.eq(true))
+            .order_by_asc(storage_buckets::Column::Name)
+            .all(&ctx.db)
+            .await?;
+        for bucket in buckets {
+            let profile = &profiles[&bucket.storage_profile_id];
+            if profile.tenant_id == bucket.tenant_id
+                && super::storage_profiles::ensure_tenant_allowed(&scope, bucket.tenant_id).is_ok()
+            {
+                result.push(BackupDestinationRecord {
+                    kind: "library".into(),
+                    id: bucket.id.to_string(),
+                    name: Some(format!("{} / {}", profile.name, bucket.name)),
+                    enabled: true,
+                });
+            }
+        }
+    }
+    Ok(responses::ok(result))
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -218,7 +267,7 @@ pub async fn create(
         },
     )
     .await?;
-    let backup = deliver_backup(&ctx.db, backup).await?;
+    let backup = deliver_backup(&ctx, backup, Some(actor.id)).await?;
     Ok(responses::ok(BackupRecord::from(backup)))
 }
 
@@ -228,6 +277,7 @@ pub async fn create(
     tag = "admin-backups",
     security(("bearer_auth" = [])),
     params(("id" = i32, Path)),
+    request_body = Option<DeliverBackupParams>,
     responses((status = 200, body = ApiResponse<BackupRecord>))
 )]
 #[debug_handler]
@@ -235,10 +285,22 @@ pub async fn deliver(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
+    body: axum::body::Bytes,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:backup:deliver").await?;
-    let backup = find_backup(&ctx, id).await?;
-    let backup = deliver_backup(&ctx.db, backup).await?;
+    let actor = authorize(&ctx, &auth, "system:backup:deliver").await?;
+    let mut backup = find_backup(&ctx, id).await?;
+    resolve_backup_database(&ctx, actor.id, backup.database_connection_id).await?;
+    if !body.is_empty() {
+        let params: DeliverBackupParams =
+            serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("推送目标参数无效"))?;
+        let targets =
+            normalize_delivery_targets(Some(params.delivery_targets))?.unwrap_or_default();
+        if targets.is_empty() {
+            return Err(ApiError::bad_request("请选择推送目标"));
+        }
+        backup.delivery_targets = Some(serde_json::json!(targets).to_string());
+    }
+    let backup = deliver_backup(&ctx, backup, Some(actor.id)).await?;
 
     Ok(responses::ok(BackupRecord::from(backup)))
 }
@@ -290,16 +352,27 @@ pub async fn restore(
     let actor = authorize(&ctx, &auth, "system:backup:restore").await?;
     crate::controllers::admin::require_reauth(&ctx, &session).await?;
     let backup = find_backup(&ctx, id).await?;
-    let restore = restore_postgres_backup(
-        &ctx.db,
-        backup,
-        Some(actor.id),
-        RestoreOptions {
-            confirm_phrase: params.confirm_phrase,
-            database_url: ctx.config.database.uri.clone(),
-        },
-    )
-    .await?;
+    let (database_url, _, _) =
+        resolve_database(&ctx, actor.id, backup.database_connection_id, true).await?;
+    // Keep the audit and safety backup consistent if a proxy/client disconnects.
+    let restore = tokio::spawn(async move {
+        restore_postgres_backup(
+            &ctx.db,
+            backup,
+            Some(actor.id),
+            RestoreOptions {
+                confirm_phrase: params.confirm_phrase,
+                database_url,
+                table_ids: params.table_ids,
+            },
+        )
+        .await
+    })
+    .await
+    .map_err(|err| {
+        tracing::error!(%err, "database restore task failed");
+        ApiError::internal("数据库还原任务中断")
+    })??;
 
     Ok(responses::ok(RestoreRecord::from(restore)))
 }
@@ -345,6 +418,15 @@ pub(crate) async fn resolve_backup_database(
     user_id: i32,
     connection_id: Option<i32>,
 ) -> ApiResult<(String, Option<i32>, Option<String>)> {
+    resolve_database(ctx, user_id, connection_id, false).await
+}
+
+async fn resolve_database(
+    ctx: &AppContext,
+    user_id: i32,
+    connection_id: Option<i32>,
+    require_write: bool,
+) -> ApiResult<(String, Option<i32>, Option<String>)> {
     let Some(connection_id) = connection_id else {
         return Ok((ctx.config.database.uri.clone(), None, None));
     };
@@ -353,6 +435,9 @@ pub(crate) async fn resolve_backup_database(
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("数据库连接不存在或无权访问"))?;
+    if require_write && connection.read_only {
+        return Err(ApiError::forbidden("该数据库连接为只读，无法执行还原"));
+    }
     if !connection.db_type.eq_ignore_ascii_case("postgres") {
         return Err(ApiError::bad_request(
             "数据库备份目前只支持 PostgreSQL 连接",
@@ -409,6 +494,10 @@ pub(crate) fn normalize_delivery_targets(
             target.as_str(),
             "telegram" | "wecom" | "dingtalk" | "custom"
         ) && !target.starts_with("telegram:")
+            && !target.strip_prefix("library:").is_some_and(|v| {
+                v.parse::<i32>()
+                    .is_ok_and(|id| id > 0 && id.to_string() == v)
+            })
         {
             return Err(ApiError::bad_request(format!(
                 "不支持的备份推送目标：{target}"
@@ -464,4 +553,19 @@ impl From<database_backups::Model> for BackupRecord {
             updated_at: backup.updated_at.to_rfc3339(),
         }
     }
+}
+
+#[utoipa::path(get,path="/api/admin/backups/{id}/archive",tag="admin-backups",
+    security(("bearer_auth"=[])),params(("id"=i32,Path)),responses((status=200,body=ApiResponse<crate::models::database_backups::archive::ArchiveInfo>)))]
+pub async fn archive_info(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+    Path(id): Path<i32>,
+) -> ApiResult<Response> {
+    let actor = authorize(&ctx, &auth, "system:backup:restore").await?;
+    let backup = find_backup(&ctx, id).await?;
+    resolve_backup_database(&ctx, actor.id, backup.database_connection_id).await?;
+    Ok(responses::ok(
+        crate::models::database_backups::archive::inspect(&backup).await?,
+    ))
 }

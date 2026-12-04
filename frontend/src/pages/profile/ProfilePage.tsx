@@ -10,7 +10,6 @@ import {
   Card,
   Checkbox,
   Descriptions,
-  Form,
   Input,
   List,
   Popconfirm,
@@ -29,6 +28,7 @@ import {
   revokeMySession,
   updateProfile,
 } from "../../api/profile";
+import { Form } from "../../components/Form";
 import { t } from "../../i18n";
 import { useAuthStore } from "../../stores/auth";
 import { describeUserAgent } from "../../utils/userAgent";

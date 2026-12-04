@@ -15,7 +15,6 @@ import {
   Card,
   Descriptions,
   Drawer,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -51,11 +50,13 @@ import {
   updateHttpClientConfig,
   updateHttpRequestPreset,
 } from "../../../api/admin/httpClient";
+import { Form, rejectInvalidForm } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
 import { t } from "../../../i18n";
+import { reportError } from "../../../utils/diagnostics";
 
 const defaultConfig: HttpClientRuntimeConfig = {
   enabled: true,
@@ -205,7 +206,7 @@ export function HttpClientPage() {
       queryClient.setQueryData(["admin-http-client-config"], config);
     },
     onError: (error) =>
-      message.error(error.message || t("HTTP 客户端配置保存失败")),
+      reportError(error.message || t("HTTP 客户端配置保存失败"), error),
   });
   const testMutation = useMutation({ mutationFn: testHttpClientRequest });
   const savePresetMutation = useMutation({
@@ -221,7 +222,7 @@ export function HttpClientPage() {
         queryKey: ["admin-http-request-presets"],
       });
     },
-    onError: (error) => message.error(error.message || t("请求保存失败")),
+    onError: (error) => reportError(error.message || t("请求保存失败"), error),
   });
   const deletePresetMutation = useMutation({
     mutationFn: deleteHttpRequestPreset,
@@ -231,7 +232,7 @@ export function HttpClientPage() {
         queryKey: ["admin-http-request-presets"],
       });
     },
-    onError: (error) => message.error(error.message || t("请求删除失败")),
+    onError: (error) => reportError(error.message || t("请求删除失败"), error),
   });
   const sendPresetMutation = useMutation({
     mutationFn: sendHttpRequestPreset,
@@ -243,7 +244,7 @@ export function HttpClientPage() {
         queryKey: ["admin-http-request-presets"],
       });
     },
-    onError: (error) => message.error(error.message || t("请求发送失败")),
+    onError: (error) => reportError(error.message || t("请求发送失败"), error),
   });
   const sendAdHocMutation = useMutation({
     mutationFn: (values: RequestFormValues) =>
@@ -253,7 +254,7 @@ export function HttpClientPage() {
       setDetailRunId(run.id);
       queryClient.invalidateQueries({ queryKey: ["admin-http-request-runs"] });
     },
-    onError: (error) => message.error(error.message || t("请求发送失败")),
+    onError: (error) => reportError(error.message || t("请求发送失败"), error),
   });
   const importMutation = useMutation({
     mutationFn: parseHttpRequestImport,
@@ -261,11 +262,11 @@ export function HttpClientPage() {
       requestForm.setFieldsValue(draftToFormValues(draft));
       message.success(t("请求已解析到编辑器"));
     },
-    onError: (error) => message.error(error.message || t("请求解析失败")),
+    onError: (error) => reportError(error.message || t("请求解析失败"), error),
   });
   const downloadMutation = useMutation({
     mutationFn: downloadHttpRequestRunResult,
-    onError: (error) => message.error(error.message || t("结果下载失败")),
+    onError: (error) => reportError(error.message || t("结果下载失败"), error),
   });
 
   const openRequestEditor = (record?: HttpRequestPresetRecord) => {
@@ -482,6 +483,7 @@ export function HttpClientPage() {
             onClick={() =>
               requestForm
                 .validateFields()
+                .catch(rejectInvalidForm)
                 .then((values) => sendAdHocMutation.mutate(values))
             }
           >

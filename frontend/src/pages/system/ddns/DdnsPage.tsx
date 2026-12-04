@@ -15,7 +15,6 @@ import {
   Col,
   Descriptions,
   Empty,
-  Form,
   Input,
   InputNumber,
   Row,
@@ -37,9 +36,11 @@ import {
   saveDdnsConfig,
   syncDdnsNow,
 } from "../../../api/admin/ddns";
+import { Form } from "../../../components/Form";
 import { PageHeader } from "../../../components/admin/PageHeader";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 import { isValidManualIpv6 } from "./ipv6";
 import "./ddns.css";
 import { t } from "../../../i18n";
@@ -141,7 +142,7 @@ export function DdnsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-ddns-status"] });
       queryClient.invalidateQueries({ queryKey: ["admin-settings"] });
     },
-    onError: (error) => message.error(error.message || t("保存失败")),
+    onError: (error) => reportError(error.message || t("保存失败"), error),
   });
 
   const syncMutation = useMutation({
@@ -157,7 +158,7 @@ export function DdnsPage() {
       );
       if (ipv6) setManualAddress("");
     },
-    onError: (error) => message.error(error.message || t("同步失败")),
+    onError: (error) => reportError(error.message || t("同步失败"), error),
   });
 
   const status = statusQuery.data;

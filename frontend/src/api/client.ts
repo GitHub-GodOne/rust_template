@@ -1,6 +1,7 @@
 import axios from "axios";
 import { locale, t } from "../i18n";
 import { useAuthStore } from "../stores/auth";
+import { type Notice, recordFailure, requestId } from "../utils/diagnostics";
 import { askForReauth } from "./reauth";
 
 type ApiEnvelope<T> = {
@@ -27,6 +28,7 @@ export class ApiRequestError extends Error {
     message: string,
     public readonly status?: number,
     public readonly code?: string,
+    public readonly diagnostic?: Notice,
   ) {
     super(message);
     this.name = "ApiRequestError";
@@ -39,7 +41,7 @@ function refreshSession(refreshToken: string) {
       .post<ApiEnvelope<RefreshResponse>>(
         "/api/auth/refresh",
         { refresh_token: refreshToken },
-        { timeout: 15_000 },
+        { timeout: 15_000, headers: { "x-request-id": requestId() } },
       )
       .then((response) => {
         const data = response.data.data;
@@ -63,14 +65,47 @@ apiClient.interceptors.request.use((config) => {
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+  config.headers["x-request-id"] = requestId();
   // The backend translates error messages for English clients.
   config.headers["Accept-Language"] = locale;
 
   return config;
 });
 
+function serviceName(config?: {
+  method?: string;
+  url?: string;
+  baseURL?: string;
+}) {
+  const path = (config?.url ?? "").split(/[?#]/, 1)[0];
+  const endpoint =
+    config?.baseURL === "/api" && !path.startsWith("/api/")
+      ? `/api/${path.replace(/^\//, "")}`
+      : path;
+  return `${(config?.method ?? "GET").toUpperCase()} ${endpoint}`;
+}
+
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (response.data?.success === false) {
+      const { message, code } = response.data;
+      const notice = recordFailure(message || t("请求失败，请稍后重试"), {
+        code: code || "BUSINESS_ERROR",
+        service: serviceName(response.config),
+        traceId:
+          response.headers?.["x-request-id"] ??
+          response.config.headers["x-request-id"],
+        status: response.status,
+      });
+      throw new ApiRequestError(
+        notice.message,
+        response.status,
+        notice.code,
+        notice,
+      );
+    }
+    return response;
+  },
   async (error) => {
     const originalRequest = error.config;
     const refreshToken = useAuthStore.getState().refreshToken;
@@ -141,12 +176,18 @@ apiClient.interceptors.response.use(
         : !requestError.response
           ? t("无法连接服务器，请检查网络后重试")
           : t("请求失败，请稍后重试"));
-    return Promise.reject(
-      new ApiRequestError(
-        message,
-        requestError.response?.status,
-        requestError.response?.data?.code,
-      ),
-    );
+    const status = requestError.response?.status;
+    const code =
+      requestError.response?.data?.code ||
+      (status ? `HTTP_${status}` : requestError.code || "NETWORK_ERROR");
+    const notice = recordFailure(message, {
+      code,
+      status,
+      service: serviceName(requestError.config),
+      traceId:
+        requestError.response?.headers?.["x-request-id"] ??
+        requestError.config?.headers?.["x-request-id"],
+    });
+    return Promise.reject(new ApiRequestError(message, status, code, notice));
   },
 );

@@ -1,5 +1,6 @@
 import axios from "axios";
 import { t } from "../i18n";
+import { recordFailure, requestId } from "../utils/diagnostics";
 
 type ApiEnvelope<T> = {
   success: boolean;
@@ -52,6 +53,11 @@ const setupClient = axios.create({
   timeout: 12_000,
 });
 
+setupClient.interceptors.request.use((config) => {
+  config.headers["x-request-id"] = requestId();
+  return config;
+});
+
 function unwrap<T>(response: { data: ApiEnvelope<T> }): T {
   if (!response.data.success || response.data.data === null) {
     throw new Error(response.data.message || t("请求失败"));
@@ -61,17 +67,23 @@ function unwrap<T>(response: { data: ApiEnvelope<T> }): T {
 
 function setupError(error: unknown): Error {
   if (axios.isAxiosError(error)) {
-    const message = error.response?.data?.message;
-    if (typeof message === "string" && message.trim()) {
-      return new Error(message);
-    }
-    if (error.code === "ECONNABORTED") {
-      return new Error(t("连接测试超时，请检查数据库地址和网络"));
-    }
-    if (error.message === "Network Error") {
-      return new Error(t("无法连接安装服务，请确认后端仍在运行"));
-    }
-    return new Error(error.message || t("请求失败"));
+    const status = error.response?.status;
+    const message =
+      error.response?.data?.message ||
+      (error.code === "ECONNABORTED"
+        ? t("连接测试超时，请检查数据库地址和网络")
+        : error.message === "Network Error"
+          ? t("无法连接安装服务，请确认后端仍在运行")
+          : error.message || t("请求失败"));
+    const diagnostic = recordFailure(message, {
+      code: error.response?.data?.code || error.code || "SETUP_ERROR",
+      status,
+      service: `${(error.config?.method ?? "GET").toUpperCase()} /api/setup${error.config?.url ?? ""}`,
+      traceId:
+        error.response?.headers?.["x-request-id"] ??
+        error.config?.headers?.["x-request-id"],
+    });
+    return Object.assign(new Error(message), { diagnostic });
   }
   return error instanceof Error ? error : new Error(t("请求失败"));
 }

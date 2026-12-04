@@ -5,14 +5,17 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::Instant,
 };
+
+pub mod archive;
 
 use chrono::{offset::Local, Datelike};
 use loco_rs::prelude::*;
 use reqwest::multipart;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, TransactionTrait,
+};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -79,7 +82,11 @@ pub async fn create_postgres_backup_with_options(
 ) -> ApiResult<Model> {
     let started_at = Local::now();
     let timer = Instant::now();
-    let filename = format!("db_{}.dump", started_at.format("%Y%m%d%H%M%S"));
+    let filename = format!(
+        "db_{}_{}.dump",
+        started_at.format("%Y%m%d%H%M%S"),
+        uuid::Uuid::new_v4().simple()
+    );
     let object_key = format!(
         "{}/{:02}/{:02}/{}",
         started_at.year(),
@@ -95,12 +102,13 @@ pub async fn create_postgres_backup_with_options(
             .map_err(|_| ApiError::internal("failed to prepare backup storage"))?;
     }
 
-    let result = Command::new("pg_dump")
+    let result = tokio::process::Command::new("pg_dump")
         .arg("--format=custom")
         .arg("--file")
         .arg(&storage_path)
         .arg(database_url)
         .output()
+        .await
         .map_err(|err| err.to_string())
         .and_then(|output| {
             if output.status.success() {
@@ -112,15 +120,8 @@ pub async fn create_postgres_backup_with_options(
 
     let (status, size_bytes, sha256, error_message) = match result {
         Ok(()) => {
-            let bytes = fs::read(&storage_path)
-                .map_err(|_| ApiError::internal("failed to read backup file"))?;
-            let digest = Sha256::digest(&bytes);
-            (
-                "success",
-                i64::try_from(bytes.len()).unwrap_or(0),
-                Some(hex::encode(digest)),
-                None,
-            )
+            let (size, digest) = file_digest(storage_path.clone()).await?;
+            ("success", size, Some(digest), None)
         }
         Err(message) => {
             let _ = fs::remove_file(&storage_path);
@@ -154,6 +155,7 @@ pub async fn create_postgres_backup_with_options(
 }
 
 pub struct RestoreOptions {
+    pub table_ids: Option<Vec<u32>>,
     pub confirm_phrase: String,
     pub database_url: String,
 }
@@ -166,13 +168,43 @@ pub async fn restore_postgres_backup(
 ) -> ApiResult<database_restores::Model> {
     validate_restore_confirmation(&options.confirm_phrase)?;
     validate_restorable_backup(&backup)?;
-    verify_backup_file(&backup)?;
+    // Use a dedicated connection to the restore target. This also serializes
+    // different saved connections to the same DB without occupying the last
+    // slot in the application's pool while persisting safety/audit records.
+    let mut lock_options = sea_orm::ConnectOptions::new(options.database_url.clone());
+    lock_options.min_connections(1).max_connections(1);
+    let lock_db = sea_orm::Database::connect(lock_options).await?;
+    let guard = lock_db.begin().await?;
+    let lock = guard
+        .query_one(sea_orm::Statement::from_string(
+            sea_orm::DbBackend::Postgres,
+            "SELECT pg_try_advisory_xact_lock(716502, 90217) AS acquired",
+        ))
+        .await?
+        .ok_or_else(|| ApiError::internal("无法取得还原锁"))?;
+    if !lock.try_get::<bool>("", "acquired")? {
+        return Err(ApiError::bad_request("已有数据库还原正在执行"));
+    }
+    verify_backup_file(&backup).await?;
+    let tables = if let Some(ids) = &options.table_ids {
+        Some(archive::select_tables(
+            archive::read_catalog(Path::new(&backup.storage_path)).await?,
+            ids,
+        )?)
+    } else {
+        None
+    };
 
-    let pre_restore_backup = create_postgres_backup(
+    let pre_restore_backup = create_postgres_backup_with_options(
         db,
         &options.database_url,
         restored_by,
         BackupTrigger::Manual,
+        BackupOptions {
+            database_connection_id: backup.database_connection_id,
+            database_label: backup.database_label.clone(),
+            delivery_targets: Some(Vec::new()),
+        },
     )
     .await?;
     if pre_restore_backup.status != "success" {
@@ -195,7 +227,19 @@ pub async fn restore_postgres_backup(
     .insert(db)
     .await?;
 
-    let result = run_pg_restore(&options.database_url, &backup.storage_path);
+    let result = if let Some(tables) = &tables {
+        archive::restore_data(
+            &options.database_url,
+            Path::new(&backup.storage_path),
+            tables,
+        )
+        .await
+        .map_err(|err| err.message().to_owned())
+    } else {
+        run_pg_restore(&options.database_url, &backup.storage_path)
+            .await
+            .map(|_| "已完成整库还原".to_owned())
+    };
     let finished_at = Local::now();
     let duration_ms = i32::try_from(timer.elapsed().as_millis()).unwrap_or(i32::MAX);
     let (status, output, error_message) = match result {
@@ -203,42 +247,89 @@ pub async fn restore_postgres_backup(
         Err(error) => ("failed", None, Some(error)),
     };
 
-    persist_restore_result(
-        db,
-        running,
-        RestorePersistResult {
-            backup_id: backup.id,
-            status,
-            pre_restore_backup_id: Some(pre_restore_backup.id),
-            started_at,
-            finished_at,
-            duration_ms,
-            output,
-            error_message,
-            restored_by,
-        },
-    )
-    .await
+    // A successful full restore of the control database can roll its own
+    // backup catalog back in time. Re-register the two files before the audit.
+    let tx = db.begin().await?;
+    let actor = match restored_by {
+        Some(id)
+            if super::_entities::users::Entity::find_by_id(id)
+                .one(&tx)
+                .await?
+                .is_some() =>
+        {
+            Some(id)
+        }
+        _ => None,
+    };
+    let source_id = retain_backup(&tx, backup).await?;
+    let safety_id = retain_backup(&tx, pre_restore_backup).await?;
+    let existing = database_restores::Entity::find_by_id(running.id)
+        .one(&tx)
+        .await?;
+    let same_record = existing.is_some_and(|row| {
+        row.started_at == running.started_at
+            && row.backup_id == source_id
+            && row.status == "running"
+    });
+    let mut log = running.into_active_model();
+    log.backup_id = Set(source_id);
+    log.pre_restore_backup_id = Set(Some(safety_id));
+    log.restored_by = Set(actor);
+    log.status = Set(status.to_owned());
+    log.finished_at = Set(Some(finished_at.into()));
+    log.duration_ms = Set(Some(duration_ms));
+    log.output = Set(output.or_else(|| {
+        tables.as_ref().map(|list| {
+            format!(
+                "选定表：{}",
+                list.tables
+                    .iter()
+                    .map(|t| format!("{}.{}", t.schema, t.name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+    }));
+    log.error_message = Set(error_message);
+    let record = if same_record {
+        log.update(&tx).await?
+    } else {
+        log.id = sea_orm::ActiveValue::NotSet;
+        log.insert(&tx).await?
+    };
+    tx.commit().await?;
+    guard.commit().await?;
+    Ok(record)
 }
 
-pub async fn deliver_backup(db: &DatabaseConnection, backup: Model) -> ApiResult<Model> {
+async fn retain_backup(tx: &sea_orm::DatabaseTransaction, snapshot: Model) -> ApiResult<i32> {
+    if let Some(row) = Entity::find()
+        .filter(database_backups::Column::StoragePath.eq(&snapshot.storage_path))
+        .filter(database_backups::Column::Sha256.eq(snapshot.sha256.clone()))
+        .one(tx)
+        .await?
+    {
+        return Ok(row.id);
+    }
+    let mut record = snapshot.into_active_model();
+    record.id = sea_orm::ActiveValue::NotSet;
+    record.created_by = Set(None);
+    Ok(record.insert(tx).await?.id)
+}
+
+pub async fn deliver_backup(
+    ctx: &AppContext,
+    backup: Model,
+    actor_id: Option<i32>,
+) -> ApiResult<Model> {
+    let db = &ctx.db;
     let settings = BackupDeliverySettings::load(db).await?;
     let targets = backup
         .delivery_targets
         .as_deref()
         .map(parse_targets)
         .unwrap_or_else(|| settings.targets());
-    let delivery_timeout_seconds =
-        u64::try_from(settings.delivery_timeout_seconds.clamp(1, 300)).unwrap_or(10);
-    let client = http_client::build_http_client_with_overrides(
-        db,
-        HttpClientRuntimeOverrides {
-            request_timeout_seconds: Some(delivery_timeout_seconds),
-            ..HttpClientRuntimeOverrides::default()
-        },
-    )
-    .await?;
-
+    let http = tokio::sync::OnceCell::new();
     let mut statuses = BTreeMap::new();
     if targets.is_empty() {
         statuses.insert(
@@ -248,8 +339,47 @@ pub async fn deliver_backup(db: &DatabaseConnection, backup: Model) -> ApiResult
     }
 
     for target in &targets {
+        if let Some(raw) = target.strip_prefix("library:") {
+            let result = match raw.parse::<i32>() {
+                Ok(id) if id > 0 => {
+                    crate::controllers::admin::uploads::push_backup_to_library(
+                        ctx, &backup, actor_id, id,
+                    )
+                    .await
+                }
+                _ => Err(ApiError::bad_request("素材库目标编号无效")),
+            };
+            statuses.insert(
+                target.clone(),
+                result
+                    .map(|id| format!("success: material #{id}"))
+                    .unwrap_or_else(|err| format!("failed: {}", err.message())),
+            );
+            continue;
+        }
+        let client = match http
+            .get_or_init(|| async {
+                let delivery_timeout_seconds =
+                    u64::try_from(settings.delivery_timeout_seconds.clamp(1, 300)).unwrap_or(10);
+                http_client::build_http_client_with_overrides(
+                    db,
+                    HttpClientRuntimeOverrides {
+                        request_timeout_seconds: Some(delivery_timeout_seconds),
+                        ..HttpClientRuntimeOverrides::default()
+                    },
+                )
+                .await
+            })
+            .await
+        {
+            Ok(client) => client,
+            Err(error) => {
+                statuses.insert(target.clone(), format!("failed: {}", error.message()));
+                continue;
+            }
+        };
         if let Some(selector) = target.strip_prefix("telegram:") {
-            let result = send_telegram_selected(&client, &settings, &backup, Some(selector)).await;
+            let result = send_telegram_selected(client, &settings, &backup, Some(selector)).await;
             statuses.insert(
                 target.clone(),
                 result.unwrap_or_else(|error| trim_message(&error)),
@@ -257,10 +387,10 @@ pub async fn deliver_backup(db: &DatabaseConnection, backup: Model) -> ApiResult
             continue;
         }
         let result = match target.as_str() {
-            "telegram" => send_telegram(&client, &settings, &backup).await,
-            "wecom" => send_text_webhook(&client, &settings.wecom_webhook_url, &backup).await,
-            "dingtalk" => send_text_webhook(&client, &settings.dingtalk_webhook_url, &backup).await,
-            "custom" => send_custom(&client, &settings, &backup).await,
+            "telegram" => send_telegram(client, &settings, &backup).await,
+            "wecom" => send_text_webhook(client, &settings.wecom_webhook_url, &backup).await,
+            "dingtalk" => send_text_webhook(client, &settings.dingtalk_webhook_url, &backup).await,
+            "custom" => send_custom(client, &settings, &backup).await,
             _ => Err("skipped: unsupported delivery target".to_string()),
         };
         statuses.insert(
@@ -569,50 +699,6 @@ fn backup_metadata(backup: &Model) -> serde_json::Value {
     })
 }
 
-struct RestorePersistResult {
-    backup_id: i32,
-    status: &'static str,
-    pre_restore_backup_id: Option<i32>,
-    started_at: chrono::DateTime<Local>,
-    finished_at: chrono::DateTime<Local>,
-    duration_ms: i32,
-    output: Option<String>,
-    error_message: Option<String>,
-    restored_by: Option<i32>,
-}
-
-async fn persist_restore_result(
-    db: &DatabaseConnection,
-    running: database_restores::Model,
-    result: RestorePersistResult,
-) -> ApiResult<database_restores::Model> {
-    let mut active = running.into_active_model();
-    active.status = Set(result.status.to_string());
-    active.finished_at = Set(Some(result.finished_at.into()));
-    active.duration_ms = Set(Some(result.duration_ms));
-    active.output = Set(result.output.clone());
-    active.error_message = Set(result.error_message.clone());
-
-    match active.update(db).await {
-        Ok(restore) => Ok(restore),
-        Err(_) => Ok(database_restores::ActiveModel {
-            backup_id: Set(result.backup_id),
-            status: Set(result.status.to_string()),
-            confirm_phrase: Set(RESTORE_CONFIRM_PHRASE.to_string()),
-            pre_restore_backup_id: Set(result.pre_restore_backup_id),
-            started_at: Set(result.started_at.into()),
-            finished_at: Set(Some(result.finished_at.into())),
-            duration_ms: Set(Some(result.duration_ms)),
-            output: Set(result.output),
-            error_message: Set(result.error_message),
-            restored_by: Set(result.restored_by),
-            ..Default::default()
-        }
-        .insert(db)
-        .await?),
-    }
-}
-
 fn validate_restorable_backup(backup: &Model) -> ApiResult<()> {
     if backup.status != "success" {
         return Err(ApiError::bad_request(
@@ -635,25 +721,37 @@ pub fn validate_restore_confirmation(confirm_phrase: &str) -> ApiResult<()> {
     }
 }
 
-fn verify_backup_file(backup: &Model) -> ApiResult<()> {
-    let path = PathBuf::from(&backup.storage_path);
-    if !path.is_file() {
-        return Err(ApiError::bad_request("backup file is missing"));
-    }
+async fn file_digest(path: PathBuf) -> ApiResult<(i64, String)> {
+    tokio::task::spawn_blocking(move || {
+        let mut file =
+            fs::File::open(path).map_err(|_| ApiError::bad_request("备份文件不可读取"))?;
+        let mut digest = Sha256::new();
+        let size = std::io::copy(&mut file, &mut digest)
+            .map_err(|_| ApiError::internal("读取备份文件失败"))?;
+        Ok((
+            i64::try_from(size).map_err(|_| ApiError::internal("文件过大"))?,
+            hex::encode(digest.finalize()),
+        ))
+    })
+    .await
+    .map_err(|_| ApiError::internal("校验备份文件失败"))?
+}
 
-    let bytes = fs::read(&path).map_err(|_| ApiError::internal("failed to read backup file"))?;
-    let digest = hex::encode(Sha256::digest(&bytes));
-    if backup.sha256.as_deref() == Some(digest.as_str()) {
+pub(crate) async fn verify_backup_file(backup: &Model) -> ApiResult<()> {
+    validate_restorable_backup(backup)?;
+    let (size, digest) = file_digest(PathBuf::from(&backup.storage_path)).await?;
+    if size == backup.size_bytes && backup.sha256.as_deref() == Some(digest.as_str()) {
         Ok(())
     } else {
-        Err(ApiError::bad_request("backup checksum does not match"))
+        Err(ApiError::bad_request("备份大小或 SHA-256 校验不匹配"))
     }
 }
 
-fn run_pg_restore(database_url: &str, storage_path: &str) -> Result<String, String> {
-    let output = Command::new("pg_restore")
+async fn run_pg_restore(database_url: &str, storage_path: &str) -> Result<String, String> {
+    let output = tokio::process::Command::new("pg_restore")
         .args(pg_restore_args(database_url, Path::new(storage_path)))
         .output()
+        .await
         .map_err(|err| err.to_string())?;
 
     if output.status.success() {
@@ -666,6 +764,7 @@ fn run_pg_restore(database_url: &str, storage_path: &str) -> Result<String, Stri
 #[must_use]
 pub fn pg_restore_args(database_url: &str, storage_path: &Path) -> Vec<OsString> {
     vec![
+        "--single-transaction".into(),
         "--clean".into(),
         "--if-exists".into(),
         "--no-owner".into(),
@@ -727,6 +826,7 @@ mod tests {
         assert_eq!(
             args,
             vec![
+                OsString::from("--single-transaction"),
                 OsString::from("--clean"),
                 OsString::from("--if-exists"),
                 OsString::from("--no-owner"),

@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% block content %}<div class="page-heading"><p class="eyebrow"><i></i>{{ total }} 篇文章</p><h1>归档</h1></div>
+<div class="archives">{% for group in groups %}<section><h2><a href="/?date={{ group.month }}">{{ group.month }}</a></h2><div>{% for r in group.items %}<a href="/articles/{{ r.slug }}"><time>{{ r.day | split(pat="-") | last }} 日</time><strong>{{ r.title }}</strong> →</a>{% endfor %}</div></section>{% else %}暂无文章{% endfor %}</div>{% endblock content %}
+

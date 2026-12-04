@@ -5,16 +5,8 @@ import {
   TeamOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Checkbox,
-  Form,
-  Input,
-  Modal,
-  Select,
-  Space,
-  Switch,
-  message,
-} from "antd";
+import { Checkbox, Input, Modal, Select, Space, Switch, message } from "antd";
+import { Form } from "../../../components/Form";
 type CheckboxValueType = string | number | boolean;
 import type { ColumnsType } from "antd/es/table";
 import { useState } from "react";
@@ -217,6 +209,8 @@ export function RolesPage() {
         confirmLoading={saveMutation.isPending}
       >
         <Form
+          catalogPage="roles"
+          operation={editing ? "Update" : "Create"}
           form={form}
           layout="vertical"
           onFinish={(values) => saveMutation.mutate(values)}

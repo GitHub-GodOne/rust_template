@@ -64,13 +64,39 @@ pub fn client_ip(request: &Request) -> Option<String> {
         .or_else(|| peer_address(request).map(|address| address.ip().to_string()))
 }
 
-async fn log_request(request: Request, next: Next) -> Response {
+tokio::task_local! {
+    static REQUEST_ID: uuid::Uuid;
+}
+
+#[must_use]
+pub fn request_id() -> Option<String> {
+    REQUEST_ID.try_with(ToString::to_string).ok()
+}
+
+async fn log_request(mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     let method = request.method().clone();
     let peer = peer_address(&request).map(|address| address.to_string());
     let forwarded = forwarded_for(request.headers());
     let started = Instant::now();
-    let response = next.run(request).await;
+    let id = request
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| uuid::Uuid::parse_str(value).ok())
+        .unwrap_or_else(uuid::Uuid::new_v4);
+    let header = axum::http::HeaderValue::from_str(&id.to_string()).expect("UUID is ASCII");
+    request.headers_mut().insert("x-request-id", header.clone());
+    let mut response = REQUEST_ID
+        .scope(
+            id,
+            tracing::Instrument::instrument(
+                next.run(request),
+                tracing::info_span!("http_request",trace_id=%id),
+            ),
+        )
+        .await;
+    response.headers_mut().insert("x-request-id", header);
     // Frontend bundles are big: log when the body has actually been delivered
     // (or the client gave up), which is what a slow network shows up as.
     if path.starts_with("/static/") {
@@ -85,15 +111,20 @@ async fn log_request(request: Request, next: Next) -> Response {
             },
         );
     }
-    tracing::info!(
-        method = %method,
-        path,
-        status = response.status().as_u16(),
-        latency_ms = started.elapsed().as_millis(),
-        peer = peer.as_deref().unwrap_or("-"),
-        forwarded = forwarded.as_deref().unwrap_or("-"),
-        "request"
-    );
+    macro_rules! log_access {
+        ($level:ident) => {
+            tracing::$level!(trace_id = %id, method = %method, path,
+                status = response.status().as_u16(), latency_ms = started.elapsed().as_millis(),
+                peer = peer.as_deref().unwrap_or("-"), forwarded = forwarded.as_deref().unwrap_or("-"), "request")
+        };
+    }
+    if response.status().is_server_error() {
+        log_access!(error);
+    } else if response.status().is_client_error() {
+        log_access!(warn);
+    } else {
+        log_access!(info);
+    }
     response
 }
 
@@ -157,6 +188,45 @@ mod tests {
     use axum::{body::Body, http::Request as HttpRequest};
 
     use super::*;
+
+    #[tokio::test]
+    async fn rejected_request_has_the_same_trace_in_handler_and_response() {
+        use axum::{http::StatusCode, routing::get, Router};
+        let router = Router::new()
+            .route(
+                "/api/demo",
+                get(|| async {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        request_id().expect("trace inside request"),
+                    )
+                }),
+            )
+            .layer(axum::middleware::from_fn(log_request));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::new();
+        for input in ["d2487aa0-bb40-48ac-baaa-04362cc2b894", "invalid"] {
+            let response = client
+                .get(format!("http://{address}/api/demo"))
+                .header("x-request-id", input)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let id = response.headers()["x-request-id"]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            assert!(uuid::Uuid::parse_str(&id).is_ok());
+            if input != "invalid" {
+                assert_eq!(id, input);
+            }
+            assert_eq!(response.text().await.unwrap(), id);
+        }
+        service.abort();
+    }
 
     #[test]
     fn prefers_the_forwarded_client_over_the_peer() {

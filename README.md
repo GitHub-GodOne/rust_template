@@ -8,6 +8,16 @@ It also include configuration sections that help you pick either a frontend or a
 
 ## Quick Start
 
+桌面客户端与网页后台支持按六位交易码搜索菜单，例如 `410201` 为用户管理、`410202` 为角色管理。出现错误时可复制弹窗流水号，查询客户端日志、浏览器错误记录及服务日志。详见[交易码与错误排查](desktop-admin/README.md#交易码)。
+
+桌面客户端的菜单、角色授权、查询字段和增删改查按钮可以在独立的 Windows 原生管理程序中配置。连接数据库、构建 EXE 和发布第一个业务页面的步骤见[桌面开发管理台](desktop-admin/README.md)。
+
+要设置必填项，打开桌面管理端「页面设计 → 字段与查询」，按用途勾选「查询必填」或「提交必填」，发布后重新登录。必填字段使用淡黄色背景。漏填时弹窗会列出字段名称。[字段配置示例](desktop-admin/README.md#客户档案示例)
+
+网页后台和桌面客户端首页都支持按账户保存常用交易。管理台还可以为桌面表单配置回车查找、多字段回写和下一输入焦点。[常用交易设置](desktop-admin/README.md#按用户管理首页常用交易) · [部门查找回写示例](desktop-admin/README.md#配置回车查找与多字段回写)
+
+项目还提供独立的原生 Rust 桌面客户端。使用 `cargo run --locked --manifest-path desktop/Cargo.toml` 启动。框架选型、目录结构、已接入功能和完整移植计划见[桌面端说明](desktop/README.md)。
+
 ```sh
 cargo loco start
 ```
@@ -293,6 +303,8 @@ Token 输入兼容误粘贴的 `Bearer` / `Authorization: Bearer` 前缀与外�
 仍有写入。
 
 ### 1. 旧服务器导出
+
+日常备份也可在「系统管理 → 数据库备份」中操作。页面支持推送到指定素材库存储桶、按归档清单还原选定表，以及整库还原。详见[数据库备份与还原](docs/database-backups.md)。
 
 Linux/macOS：
 
@@ -910,3 +922,7 @@ S3 兼容远程桶的素材上传、分片上传和重命名会保留原文件�
 ## 强制清空重置插入seed
 如果这是纯开发库，想直接对齐最新 fixtures
 - 运行：! cargo loco -e development db seed --reset
+
+## 博客与内容管理
+
+在网页后台打开「内容管理」，可以发布 Markdown 文章、审核评论，在「博客外观」切换七套内置主题，包括技术笔记、快讯、影集和插画日记布局。Loco 博客与后台读取同一 PostgreSQL 数据库。博客的 React 和 Tailwind 源码位于 `blog/front`，构建产物会嵌入两个 Rust 程序。开发配置默认后台使用 5155，博客使用 5160。独立部署、集成启动、编译顺序和主题开发见[博客使用指南](blog/README.md)。

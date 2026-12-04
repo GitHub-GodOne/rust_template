@@ -18,7 +18,6 @@ import {
   Card,
   Col,
   Empty,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -58,10 +57,12 @@ import {
   updateCertificate,
   updateDomainMapping,
 } from "../../../api/admin/certificates";
+import { Form } from "../../../components/Form";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PageHeader } from "../../../components/admin/PageHeader";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 import {
   certificateTone,
   expiryTone,
@@ -208,7 +209,8 @@ function MappingDialog({
       queryClient.invalidateQueries({ queryKey: ["admin-certificates"] });
       onClose();
     },
-    onError: (error) => message.error(errorText(error, t("保存域名映射失败"))),
+    onError: (error) =>
+      reportError(errorText(error, t("保存域名映射失败")), error),
   });
 
   return (
@@ -451,7 +453,7 @@ function CertificateDialog({
       queryClient.invalidateQueries({ queryKey: ["admin-certificates"] });
       onClose();
     },
-    onError: (error) => message.error(errorText(error, t("创建证书失败"))),
+    onError: (error) => reportError(errorText(error, t("创建证书失败")), error),
   });
 
   return (
@@ -541,7 +543,7 @@ function SettingsPanel({ settings }: { settings?: CertificateSettings }) {
       form.setFieldValue("cloudflare_api_token", "");
       queryClient.invalidateQueries({ queryKey: ["admin-domain-mappings"] });
     },
-    onError: (error) => message.error(errorText(error, t("保存设置失败"))),
+    onError: (error) => reportError(errorText(error, t("保存设置失败")), error),
   });
 
   return (
@@ -742,7 +744,7 @@ export function CertificatesPage() {
       }
       refresh();
     },
-    onError: (error) => message.error(errorText(error, t("同步失败"))),
+    onError: (error) => reportError(errorText(error, t("同步失败")), error),
   });
   const deleteMappingMutation = useMutation({
     mutationFn: (mapping: DomainMappingRecord) =>
@@ -751,7 +753,7 @@ export function CertificatesPage() {
       message.success(t("域名映射已删除"));
       refresh();
     },
-    onError: (error) => message.error(errorText(error, t("删除失败"))),
+    onError: (error) => reportError(errorText(error, t("删除失败")), error),
   });
   const toggleMappingMutation = useMutation({
     mutationFn: (mapping: DomainMappingRecord) =>
@@ -763,7 +765,7 @@ export function CertificatesPage() {
         issue_certificate: false,
       }),
     onSuccess: refresh,
-    onError: (error) => message.error(errorText(error, t("操作失败"))),
+    onError: (error) => reportError(errorText(error, t("操作失败")), error),
   });
   const issueMutation = useMutation({
     mutationFn: (certificate: CertificateRecord) =>
@@ -772,7 +774,7 @@ export function CertificatesPage() {
       message.success(t("已开始申请证书，通常需要 1 到 3 分钟"));
       refresh();
     },
-    onError: (error) => message.error(errorText(error, t("申请证书失败"))),
+    onError: (error) => reportError(errorText(error, t("申请证书失败")), error),
   });
   const deleteCertificateMutation = useMutation({
     mutationFn: (certificate: CertificateRecord) =>
@@ -781,7 +783,7 @@ export function CertificatesPage() {
       message.success(t("证书已删除"));
       refresh();
     },
-    onError: (error) => message.error(errorText(error, t("删除失败"))),
+    onError: (error) => reportError(errorText(error, t("删除失败")), error),
   });
   const autoRenewMutation = useMutation({
     mutationFn: (certificate: CertificateRecord) =>
@@ -789,7 +791,7 @@ export function CertificatesPage() {
         auto_renew: !certificate.auto_renew,
       }),
     onSuccess: refresh,
-    onError: (error) => message.error(errorText(error, t("操作失败"))),
+    onError: (error) => reportError(errorText(error, t("操作失败")), error),
   });
   const restartMutation = useMutation({
     mutationFn: restartTunnel,
@@ -797,7 +799,7 @@ export function CertificatesPage() {
       message.success(t("cloudflared 已重启"));
       refresh();
     },
-    onError: (error) => message.error(errorText(error, t("重启失败"))),
+    onError: (error) => reportError(errorText(error, t("重启失败")), error),
   });
 
   const runtime = runtimeQuery.data;

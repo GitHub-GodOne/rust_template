@@ -92,6 +92,14 @@ database:
   # Recreating schema when application loaded.  This is a dangerous operation, make sure that you using this flag only on dev environments or test mode
   dangerously_recreate: false
 
+settings:
+  blog:
+    enabled: true
+    mode: integrated
+    binding: "127.0.0.1"
+    port: 5160
+    public_url: "http://localhost:5160"
+
 # Authentication Configuration
 auth:
   # JWT authentication

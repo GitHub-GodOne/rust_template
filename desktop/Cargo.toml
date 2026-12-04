@@ -1,0 +1,39 @@
+[package]
+name = "gpt-images-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace]
+members = ["../desktop-admin", "../desktop-admin/schema", "theme", "http"]
+resolver = "3"
+
+[dependencies]
+desktop-http = { path = "http" }
+desktop-theme = { path = "theme" }
+desktop-schema = { path = "../desktop-admin/schema" }
+anyhow = "1"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+eframe = { version = "=0.32.3", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland", "accesskit"] }
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
+rfd = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "multipart"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# eframe disables wgpu's default backends when its default features are off.
+wgpu = { version = "25", default-features = false, features = ["dx12", "metal", "vulkan", "wgsl"] }
+rust_xlsxwriter = { version = "0.104.0", features = ["constant_memory"] }
+tempfile = "3.27.0"
+
+[profile.dev]
+debug = 1
+
+[dev-dependencies]
+tiny_http = "0.12"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+winit = "0.30"

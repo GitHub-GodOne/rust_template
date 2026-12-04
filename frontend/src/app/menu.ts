@@ -30,6 +30,11 @@ const standalonePageTitles: Record<string, () => string> = {
 };
 
 export function standalonePageTitle(pathname: string) {
+  if (pathname === "/admin/system/content/articles/new") return t("新增文章");
+  const match = /^\/admin\/system\/content\/articles\/(\d+)\/edit$/.exec(
+    pathname,
+  );
+  if (match) return `${t("编辑文章")} #${match[1]}`;
   return standalonePageTitles[pathname]?.();
 }
 

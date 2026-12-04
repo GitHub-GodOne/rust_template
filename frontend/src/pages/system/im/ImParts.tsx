@@ -16,7 +16,6 @@ import {
   Modal,
   Spin,
   Typography,
-  message as toast,
 } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -27,6 +26,7 @@ import {
 } from "../../../api/admin/im";
 import { formatBytes } from "../../../components/admin/finder/finderModel";
 import { t } from "../../../i18n";
+import { reportError } from "../../../utils/diagnostics";
 import { avatarColor, initial } from "./imFormat";
 
 export function ImAvatar({
@@ -121,8 +121,8 @@ export async function downloadImFile(message: ImMessage) {
     link.download = message.file_name ?? "file";
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  } catch {
-    toast.error(t("文件下载失败"));
+  } catch (error) {
+    reportError(t("文件下载失败"), error);
   }
 }
 

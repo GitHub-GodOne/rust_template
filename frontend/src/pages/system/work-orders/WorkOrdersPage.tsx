@@ -11,7 +11,6 @@ import {
   Button,
   Descriptions,
   Drawer,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -40,6 +39,7 @@ import {
   transitionWorkOrder,
   updateWorkOrder,
 } from "../../../api/admin/workOrders";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
@@ -389,6 +389,8 @@ export function WorkOrdersPage() {
         width={720}
       >
         <Form
+          catalogPage="work-orders"
+          operation={editing ? "Update" : "Create"}
           form={form}
           layout="vertical"
           onFinish={(values) => {

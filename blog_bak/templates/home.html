@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block content %}
+{% if spotlight %}<section class="hero"><div class="hero-copy"><p class="eyebrow"><i></i>{% if spotlight.is_featured %}置顶文章{% else %}最新文章{% endif %}</p>
+<h1><a href="/articles/{{ spotlight.slug }}">{{ spotlight.title }}</a></h1><p class="hero-meta">{{ spotlight.category }}<span>／</span><time>{{ spotlight.day | replace(from="-",to=".") }}</time></p>
+<a class="read" href="/articles/{{ spotlight.slug }}">阅读文章 →</a></div>{% include "clock.html" %}</section>{% endif %}
+<div class="columns"><section class="stream"><div class="section-top"><h2>{{ heading }}</h2><span>{{ total }} 篇{% if selected %} · <a href="/">清除筛选</a>{% endif %}</span></div>
+{% for r in articles %}<article class="list-item"><div><div class="byline"><span class="dot"></span>{{ r.category }}<time>{{ r.day }}</time></div><h3><a href="/articles/{{ r.slug }}">{{ r.title }}</a></h3>{% if r.summary %}<p>{{ r.summary }}</p>{% endif %}</div><a class="row-arrow" href="/articles/{{ r.slug }}" aria-label="阅读{{ r.title }}">→</a></article>{% endfor %}
+{% if total == 0 %}<div class="empty">没有找到文章。<a href="/">查看全部文章 →</a></div>{% endif %}
+{% if pages > 1 %}<nav class="paging" aria-label="分页">{% if previous %}<a href="{{ previous }}">← 上一页</a>{% endif %}<span>{{ page }} / {{ pages }}</span>{% if next %}<a href="{{ next }}">下一页 →</a>{% endif %}</nav>{% endif %}</section>
+<aside><section class="side-card calendar"><div class="section-top"><h2>文章日历</h2><span class="calendar-symbol" aria-hidden="true">▦</span></div>
+<div class="month"><a href="/?date={{ calendar }}">{{ year }} 年 {{ month }} 月</a><div><a class="step" href="{{ prev_month }}" aria-label="上个月">‹</a><a class="step" href="{{ next_month }}" aria-label="下个月">›</a></div></div>
+<div class="days">{% for day in ["一","二","三","四","五","六","日"] %}<small>{{ day }}</small>{% endfor %}{% for i in range(end=offset) %}<span></span>{% endfor %}
+{% for d in days %}{% if d.n %}<a class="has-post {% if d.date == chosen %}chosen{% endif %}" href="/?date={{ d.date }}" aria-label="{{ d.date }}，{{ d.n }} 篇">{{ d.day }}</a>{% else %}<span {% if d.date == today %}class="today"{% endif %}>{{ d.day }}</span>{% endif %}{% endfor %}</div></section>
+<section class="side-card"><div class="section-top"><h2>栏目</h2></div>{% for c in categories %}<a class="category" href="/?category={{ c.category_slug | urlencode_strict }}"><span>{{ c.category }}</span><span>{{ c.n }}</span></a>{% endfor %}</section></aside></div>
+{% endblock content %}
+

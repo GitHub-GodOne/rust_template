@@ -1,0 +1,120 @@
+.diagnostic-modal .ant-modal-header {
+	background: #68acd31a;
+	border-bottom: 1px solid #9bcbe4;
+	border-radius: 5px 5px 0 0;
+	padding: 10px 12px;
+}
+.diagnostic-icon {
+	color: #cb4450;
+	margin-inline-end: 6px;
+}
+.diagnostic-fields,
+.diagnostic-history {
+	max-height: 55vh;
+	overflow: auto;
+}
+.diagnostic-fields > div {
+	display: grid;
+	grid-template-columns: 6em minmax(0, 1fr);
+	gap: 10px;
+	padding: 5px 0;
+}
+.diagnostic-fields dt {
+	opacity: 0.72;
+}
+.diagnostic-fields dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+	user-select: text;
+}
+.diagnostic-history > div {
+	padding: 9px 0;
+	border-bottom: 1px solid #8899aa44;
+	overflow-wrap: anywhere;
+}
+.diagnostic-modal .ant-modal-footer {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	justify-content: flex-end;
+}
+
+.validation-modal .ant-modal-header,
+.validation-modal .ant-modal-footer {
+	text-align: center;
+	justify-content: center;
+}
+.validation-icon {
+	color: #16899b;
+}
+.validation-message {
+	white-space: pre-line;
+	text-align: center;
+	overflow: auto;
+	max-height: 50vh;
+	margin: 0;
+	padding: 1.5rem 1rem;
+}
+:root {
+	--required-input-background: #fffbd4;
+}
+:root[data-theme="dark"] {
+	--required-input-background: #493e1c;
+}
+
+/* aria-required also covers unlabeled and nested noStyle items. */
+:is(body, .ant-form)
+	:is(input, textarea)[aria-required="true"]:not(
+		:disabled,
+		[readonly],
+		[type="checkbox"],
+		[type="radio"]
+	),
+:is(body, .ant-form)
+	:is(.ant-input-affix-wrapper, .ant-input-number, .ant-picker):has(
+		input[aria-required="true"]:not(:disabled, [readonly])
+	),
+.ant-form
+	.ant-select:not(.ant-select-disabled):has(input[aria-required="true"])
+	.ant-select-selector,
+.ant-form-item:has(
+		> .ant-form-item-row > .ant-form-item-label > .ant-form-item-required
+	)
+	> .ant-form-item-row
+	> .ant-form-item-control
+	> .ant-form-item-control-input
+	> .ant-form-item-control-input-content
+	> :is(
+		.ant-input-number:not(.ant-input-number-disabled, :has([readonly])),
+		.ant-picker:not(.ant-picker-disabled),
+		.ant-select:not(.ant-select-disabled) .ant-select-selector
+	) {
+	background-color: var(--required-input-background);
+}
+
+.validation-modal .ant-modal-content {
+	padding: 0;
+	overflow: hidden;
+}
+.validation-modal .ant-modal-header,
+.validation-modal .ant-modal-footer {
+	background-color: #d8edf6;
+	margin: 0;
+	padding: 8px 12px;
+}
+.validation-modal .ant-modal-footer .ant-btn-primary {
+	min-width: 84px;
+	background: #087ba5;
+}
+:root[data-theme="dark"]
+	.validation-modal
+	:is(.ant-modal-header, .ant-modal-footer) {
+	background-color: #203c49;
+}
+
+.public-radio-password input[aria-required="true"] {
+	color: #302c22;
+}
+:root[data-theme="dark"] .public-radio-password input[aria-required="true"] {
+	color: #fff5d6;
+}

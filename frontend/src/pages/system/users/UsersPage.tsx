@@ -15,7 +15,6 @@ import {
   Button,
   Checkbox,
   Dropdown,
-  Form,
   Input,
   Modal,
   Select,
@@ -26,6 +25,7 @@ import {
 } from "antd";
 import type { MenuProps } from "antd";
 import dayjs from "dayjs";
+import { Form } from "../../../components/Form";
 type CheckboxValueType = string | number | boolean;
 import type { ColumnsType } from "antd/es/table";
 import { useState } from "react";
@@ -509,6 +509,8 @@ export function UsersPage() {
         confirmLoading={saveMutation.isPending}
       >
         <Form
+          catalogPage="users"
+          operation={editing ? "Update" : "Create"}
           form={form}
           layout="vertical"
           onFinish={(values) => saveMutation.mutate(values)}

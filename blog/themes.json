@@ -1,0 +1,9 @@
+[
+  {"id":"journal","name":"山间手记","description":"山景封面、文章列表与日历侧栏，适合技术与生活随笔。"},
+  {"id":"gallery","name":"光影画廊","description":"暖色背景与摄影网格，适合影像、旅行与作品展示。"},
+  {"id":"terminal","name":"开发日志","description":"深色等宽排版与按日期排列的时间线，适合开发记录。"},
+  {"id":"folio","name":"墨页技术志","description":"双栏技术笔记，搭配文章目录、分类索引与按年归档。"},
+  {"id":"bulletin","name":"快讯工坊","description":"明黄刊头与紧凑图文列表，按分类查找资讯和工具。"},
+  {"id":"panorama","name":"林间放映室","description":"全宽森林横幅和单列照片卡片，以月份编排影像年册。"},
+  {"id":"garden","name":"月下花园","description":"月夜温室插画、手记时间轴与日历侧栏，适合日记与长文。"}
+]

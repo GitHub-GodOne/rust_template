@@ -800,6 +800,9 @@ fn generated_config(launch: &SetupLaunch, database_uri: &str) -> Result<String, 
         "workers": {
             "mode": "BackgroundAsync"
         },
+        "settings": {
+            "blog": { "enabled": false, "mode": "integrated", "binding": "127.0.0.1", "port": 5160 }
+        },
         "database": {
             "uri": database_uri,
             "enable_logging": false,

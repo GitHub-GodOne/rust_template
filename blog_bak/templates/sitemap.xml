@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>{{ origin }}/</loc></url><url><loc>{{ origin }}/archive</loc></url>{% for r in articles %}<url><loc>{{ origin }}/articles/{{ r.slug }}</loc></url>{% endfor %}</urlset>

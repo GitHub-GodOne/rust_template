@@ -392,7 +392,7 @@ pub async fn create_article(
         title: Set(params.title.trim().to_string()),
         slug: Set(params.slug.trim().to_string()),
         summary: Set(trim_optional(params.summary)),
-        content: Set(params.content.trim().to_string()),
+        content: Set(params.content),
         cover_image_url: Set(trim_optional(params.cover_image_url)),
         status: Set(status),
         is_featured: Set(params.is_featured.unwrap_or(false)),
@@ -433,7 +433,7 @@ pub async fn update_article(
     active.title = Set(params.title.trim().to_string());
     active.slug = Set(params.slug.trim().to_string());
     active.summary = Set(trim_optional(params.summary));
-    active.content = Set(params.content.trim().to_string());
+    active.content = Set(params.content);
     active.cover_image_url = Set(trim_optional(params.cover_image_url));
     active.status = Set(params
         .status

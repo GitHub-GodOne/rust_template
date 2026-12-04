@@ -8,6 +8,9 @@ declare module "@novnc/novnc" {
     );
     scaleViewport: boolean;
     resizeSession: boolean;
+    protected _requestRemoteResize(): void;
+    protected _screenSize(): { w: number; h: number };
+    protected _resize(width: number, height: number): void;
     showDotCursor: boolean;
     viewOnly: boolean;
     background: string;

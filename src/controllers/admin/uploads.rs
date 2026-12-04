@@ -1855,6 +1855,97 @@ async fn file_storage_location_from_ids(
     Ok((profile, bucket))
 }
 
+pub(crate) async fn push_backup_to_library(
+    ctx: &AppContext,
+    backup: &crate::models::database_backups::Model,
+    actor_id: Option<i32>,
+    bucket_id: i32,
+) -> ApiResult<i32> {
+    use crate::models::{_entities::users, database_backups, rbac};
+    let actor_id = actor_id.ok_or_else(|| ApiError::forbidden("素材库推送需要有效的任务所有者"))?;
+    let actor = users::Entity::find_by_id(actor_id)
+        .filter(users::Column::Status.eq("active"))
+        .one(&ctx.db)
+        .await?
+        .ok_or_else(|| ApiError::forbidden("素材库推送账户不可用"))?;
+    rbac::assert_permission(&ctx.db, actor_id, "system:upload:create").await?;
+    let (profile, bucket) = storage_profiles::resolve_bucket(ctx, &actor, Some(bucket_id)).await?;
+    if bucket.tenant_id != profile.tenant_id {
+        return Err(ApiError::forbidden("素材库归属不一致"));
+    }
+    database_backups::verify_backup_file(backup).await?;
+    let filename = remote_filename(&backup.filename)?;
+    let digest = backup
+        .sha256
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("缺少备份校验值"))?;
+    let marker = format!("backup:{}", backup.id);
+    let txn = ctx.db.begin().await?;
+    database_backups::Entity::find_by_id(backup.id)
+        .lock_exclusive()
+        .one(&txn)
+        .await?
+        .ok_or_else(|| ApiError::not_found("备份记录不存在"))?;
+    if let Some(existing) = upload_files::Entity::find()
+        .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
+        .filter(upload_files::Column::Tags.eq(&marker))
+        .filter(upload_files::Column::Sha256.eq(digest))
+        .filter(upload_files::Column::Status.eq("active"))
+        .one(&txn)
+        .await?
+    {
+        return Ok(existing.id);
+    }
+    let key = format!("backups/{}/{filename}", Uuid::new_v4().simple());
+    let stored = storage::put_object_from_files(
+        &profile,
+        &bucket,
+        &key,
+        &[PathBuf::from(&backup.storage_path)],
+    )
+    .await?;
+    let result = async {
+        let file = upload_files::ActiveModel {
+            storage: Set(profile.provider.clone()),
+            storage_profile_id: Set(Some(profile.id)),
+            storage_bucket_id: Set(Some(bucket.id)),
+            bucket: Set(Some(stored.bucket)),
+            prefix: Set(stored.prefix),
+            object_key: Set(stored.object_key),
+            etag: Set(stored.etag),
+            url: Set(String::new()),
+            filename: Set(filename.to_owned()),
+            original_name: Set(filename.to_owned()),
+            extension: Set(Some("dump".to_owned())),
+            mime_type: Set(Some("application/octet-stream".to_owned())),
+            size_bytes: Set(backup.size_bytes),
+            sha256: Set(digest.to_owned()),
+            category: Set(Some("数据库备份".to_owned())),
+            tags: Set(Some(marker)),
+            visibility: Set("private".to_owned()),
+            status: Set("active".to_owned()),
+            uploader_id: Set(Some(actor_id)),
+            ..Default::default()
+        }
+        .insert(&txn)
+        .await?;
+        Ok::<_, ApiError>(ensure_access_url(&txn, file).await?.id)
+    }
+    .await;
+    match result {
+        Ok(id) => {
+            txn.commit().await?;
+            Ok(id)
+        }
+        Err(error) => {
+            if let Err(cleanup) = storage::delete_object(&profile, &bucket, &key).await {
+                tracing::error!(?cleanup, %key, "failed to clean up unregistered backup");
+            }
+            Err(error)
+        }
+    }
+}
+
 async fn ensure_access_url(
     conn: &impl sea_orm::ConnectionTrait,
     file: upload_files::Model,

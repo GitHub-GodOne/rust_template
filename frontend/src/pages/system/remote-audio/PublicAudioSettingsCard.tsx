@@ -12,7 +12,6 @@ import {
   Button,
   Card,
   Checkbox,
-  Form,
   Input,
   Select,
   Space,
@@ -28,9 +27,11 @@ import {
   fetchRemoteAudioPublicSettings,
   updateRemoteAudioPublicSettings,
 } from "../../../api/admin/remoteAudio";
-import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { parsePublicRadioUrl } from "../../../api/publicRemoteAudio";
+import { Form } from "../../../components/Form";
+import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
+import { reportError } from "../../../utils/diagnostics";
 
 const QUERY_KEY = ["admin-remote-audio-public-settings"];
 
@@ -79,7 +80,10 @@ export function PublicAudioSettingsCard() {
       message.success(t("公开收听页面设置已保存"));
     },
     onError: (error) =>
-      message.error(error instanceof Error ? error.message : t("保存失败")),
+      reportError(
+        error instanceof Error ? error.message : t("保存失败"),
+        error,
+      ),
   });
 
   return (

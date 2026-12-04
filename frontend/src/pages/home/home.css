@@ -307,6 +307,32 @@
 	padding-top: 4px;
 }
 
+.home-transactions {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+	gap: 8px;
+}
+
+.home-transactions .home-shortcut {
+	container-type: inline-size;
+	flex-direction: row;
+	padding: 8px;
+	text-align: start;
+}
+
+.home-transactions .home-shortcut-icon {
+	flex-shrink: 0;
+}
+
+.home-transaction-label {
+	min-width: 0;
+	overflow: hidden;
+	font-size: clamp(0.75rem, 7cqi, 0.9375rem);
+	line-height: 1.4;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .home-shortcut {
 	display: flex;
 	min-width: 0;

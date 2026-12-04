@@ -465,7 +465,7 @@ async fn execute_task(
             let backup = database_backups::create_postgres_backup_with_options(
                 &ctx.db,
                 &database_url,
-                actor_id,
+                task.created_by.or(actor_id),
                 BackupTrigger::Scheduled,
                 BackupOptions {
                     database_connection_id,
@@ -475,7 +475,7 @@ async fn execute_task(
             )
             .await
             .map_err(|error| format!("{error:?}"))?;
-            let backup = deliver_backup(&ctx.db, backup)
+            let backup = deliver_backup(ctx, backup, task.created_by.or(actor_id))
                 .await
                 .map_err(|error| format!("{error:?}"))?;
             Ok(format!(

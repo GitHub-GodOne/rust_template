@@ -34,7 +34,9 @@ import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 import { AuditRulesDrawer } from "./AuditRulesDrawer";
+import { TraceLookup } from "./TraceLookup";
 import "./logs.css";
 import { t } from "../../../i18n";
 
@@ -75,6 +77,7 @@ const rangePresets: { label: string; value: () => [Dayjs, Dayjs] }[] = [
 ];
 
 const typeLabel: Record<string, string> = {
+  desktop: t("桌面诊断"),
   request: t("接口请求"),
   login: t("登录"),
   operation: t("操作"),
@@ -99,6 +102,7 @@ export function LogsPage() {
   };
   const [detail, setDetail] = useState<LogRecord | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [traceOpen, setTraceOpen] = useState(false);
   const canConfigure = useAuthStore((state) =>
     state.hasPermission("system:log:config"),
   );
@@ -142,7 +146,7 @@ export function LogsPage() {
           // keep the generic message
         }
       }
-      message.error(text);
+      reportError(text, error);
     },
   });
 
@@ -232,7 +236,7 @@ export function LogsPage() {
           <Input
             allowClear
             prefix={<SearchOutlined />}
-            placeholder={t("搜索消息、模块、操作人")}
+            placeholder={t("搜索流水号、消息、模块或操作人")}
             value={keyword}
             onChange={(event) => {
               setPage(1);
@@ -269,6 +273,7 @@ export function LogsPage() {
               { value: "operation", label: t("操作") },
               { value: "system", label: t("系统") },
               { value: "error", label: t("异常") },
+              { value: "desktop", label: t("桌面诊断") },
             ]}
             className="admin-filter-select"
           />
@@ -312,6 +317,12 @@ export function LogsPage() {
           </PermissionButton>
           <Button icon={<SettingOutlined />} onClick={() => setRulesOpen(true)}>
             {t("记录设置")}
+          </Button>
+          <Button
+            icon={<FileSearchOutlined />}
+            onClick={() => setTraceOpen(true)}
+          >
+            {t("流水号排查")}
           </Button>
         </Space>
       }
@@ -395,6 +406,16 @@ export function LogsPage() {
         canPurge={canPurge}
         onClose={() => setRulesOpen(false)}
       />
+      {traceOpen && (
+        <TraceLookup
+          initial={keyword.trim()}
+          onClose={() => setTraceOpen(false)}
+          onDetail={(log) => {
+            setTraceOpen(false);
+            setDetail(log);
+          }}
+        />
+      )}
     </CrudPage>
   );
 }

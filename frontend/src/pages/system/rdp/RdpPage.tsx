@@ -25,7 +25,6 @@ import {
   Button,
   Checkbox,
   Drawer,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -54,12 +53,15 @@ import {
   rdpSocketUrl,
   saveRdpTargets,
 } from "../../../api/admin/rdp";
+import { Form, rejectInvalidForm } from "../../../components/Form";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { createClientId } from "../../../utils/clientId";
+import { reportError, showValidationHint } from "../../../utils/diagnostics";
 import "../vnc/vnc.css";
 import { RemoteKeyboardInput } from "../vnc/RemoteKeyboardInput";
+import { RemoteResolutionSelect, useResolutionPreference } from "../vnc/RemoteResolutionSelect";
 import {
   RemoteClipboardDrawer,
   TrackpadCursor,
@@ -71,9 +73,7 @@ import { useVncPointerModes } from "../vnc/useVncPointerModes";
 import {
   prefersTrackpad,
   storeFlag,
-  storeValue,
   storedFlag,
-  storedValue,
 } from "../vnc/viewerPrefs";
 import {
   KEYS,
@@ -110,15 +110,6 @@ const rdpTrackpadStorageKey = "gpt-images-admin-rdp-trackpad";
 const rdpLocalPointerStorageKey = "gpt-images-admin-rdp-local-pointer";
 const rdpQuickBarStorageKey = "gpt-images-admin-rdp-quickbar";
 const rdpResolutionStorageKey = "gpt-images-admin-rdp-resolution";
-/** "auto" sizes the remote desktop to the window; the rest are fixed sizes. */
-const RESOLUTIONS = [
-  "auto",
-  "1280x720",
-  "1366x768",
-  "1600x900",
-  "1920x1080",
-  "2560x1440",
-] as const;
 
 /**
  * Phones get a real desktop resolution to zoom around in; a window-sized
@@ -623,12 +614,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   const [showQuickBar, setShowQuickBar] = useState(() =>
     storedFlag(rdpQuickBarStorageKey, () => true),
   );
-  const [resolution, setResolution] = useState(() => {
-    const stored = storedValue(rdpResolutionStorageKey, defaultResolution);
-    return (RESOLUTIONS as readonly string[]).includes(stored)
-      ? stored
-      : defaultResolution();
-  });
+  const [resolution, changeResolution] = useResolutionPreference(rdpResolutionStorageKey, defaultResolution);
   const [zoomedSessions, setZoomedSessions] = useState<string[]>([]);
   const viewports = useRef(new Map<string, RemoteViewport>());
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -778,14 +764,10 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
     else viewport.actualSize();
   };
 
-  const changeResolution = (value: string) => {
-    storeValue(rdpResolutionStorageKey, value);
-    setResolution(value);
-  };
 
   const openLogin = (target: RdpTarget | undefined, reconnect?: string) => {
     if (!target) {
-      message.warning(t("请先选择或添加一台远程电脑"));
+      showValidationHint(t("请先选择或添加一台远程电脑"));
       return;
     }
     if (!target.enabled) {
@@ -824,7 +806,9 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   );
 
   const connect = async () => {
-    const values = useSavedCredentials ? {} : await loginForm.validateFields();
+    const values = useSavedCredentials
+      ? {}
+      : await loginForm.validateFields().catch(rejectInvalidForm);
     const target = targets.data?.find(
       (item) => item.key === selected && item.enabled,
     );
@@ -866,8 +850,8 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
       setReconnectId(undefined);
       setLoginOpen(false);
       loginForm.resetFields();
-    } catch {
-      message.error(t("创建 RDP 连接失败，请检查权限和目标配置"));
+    } catch (error) {
+      reportError(t("创建 RDP 连接失败，请检查权限和目标配置"), error);
     } finally {
       setBusy(false);
     }
@@ -1003,8 +987,8 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
         setManageOpen(false);
       }
       message.success(t("目标配置已保存"));
-    } catch {
-      message.error(t("保存失败，请检查权限、主机和端口"));
+    } catch (error) {
+      reportError(t("保存失败，请检查权限、主机和端口"), error);
     } finally {
       setBusy(false);
     }
@@ -1642,8 +1626,8 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
                   setManualLogin(true);
                   loginForm.resetFields();
                   message.success(t("已清除保存的凭据"));
-                } catch {
-                  message.error(t("清除失败，请重试"));
+                } catch (error) {
+                  reportError(t("清除失败，请重试"), error);
                 }
               }}
             >
@@ -1686,18 +1670,9 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
         </Form>
         <div className="rdp-resolution-field">
           <Typography.Text strong>{t("远程分辨率")}</Typography.Text>
-          <Select
-            className="full-width"
+          <RemoteResolutionSelect
             value={resolution}
-            aria-label={t("远程分辨率")}
             onChange={changeResolution}
-            options={RESOLUTIONS.map((value) => ({
-              value,
-              label:
-                value === "auto"
-                  ? t("自动（与当前窗口一样大）")
-                  : value.replace("x", " × "),
-            }))}
           />
           <Typography.Text type="secondary">
             {t(
@@ -1802,7 +1777,9 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
         confirmLoading={busy}
         onCancel={() => setEditing(undefined)}
         onOk={async () => {
-          const value = await targetForm.validateFields();
+          const value = await targetForm
+            .validateFields()
+            .catch(rejectInvalidForm);
           const key = editing?.key ?? createClientId("pc");
           await save(
             [

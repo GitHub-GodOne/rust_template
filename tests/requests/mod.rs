@@ -2,6 +2,8 @@ mod account_security;
 mod admin;
 mod audit;
 mod auth;
+mod backups;
+mod blog;
 mod certificates;
 mod dashboard;
 mod db_manager;

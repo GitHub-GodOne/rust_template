@@ -67,6 +67,7 @@ import {
 } from "../../../api/admin/im";
 import { t } from "../../../i18n";
 import { createClientId } from "../../../utils/clientId";
+import { reportError, showValidationHint } from "../../../utils/diagnostics";
 import { ContactPicker, ImAvatar, MessageBody } from "./ImParts";
 import { dividerTime, listTime, messagePreview, systemText } from "./imFormat";
 import "./im.css";
@@ -227,7 +228,7 @@ function ChatPane({
       setHasMore(rows.length === PAGE_SIZE);
       merge(rows);
     } catch (error) {
-      toast.error(errorText(error, t("加载更早的消息失败")));
+      reportError(errorText(error, t("加载更早的消息失败")), error);
     } finally {
       setLoadingOlder(false);
     }
@@ -251,7 +252,7 @@ function ChatPane({
       setDraft("");
       onActivity();
     } catch (error) {
-      toast.error(errorText(error, t("发送失败")));
+      reportError(errorText(error, t("发送失败")), error);
     } finally {
       setSending(false);
       inputRef.current?.focus();
@@ -271,7 +272,7 @@ function ChatPane({
         stickToBottom.current = true;
         merge([sent]);
       } catch (error) {
-        toast.error(errorText(error, t("{0} 发送失败", file.name)));
+        reportError(errorText(error, t("{0} 发送失败", file.name)), error);
       } finally {
         setUploads((old) => old.filter((item) => item.key !== key));
       }
@@ -592,10 +593,24 @@ function ConversationSettings({
       await action();
       done?.();
     } catch (error) {
-      toast.error(errorText(error, t("操作失败")));
+      reportError(errorText(error, t("操作失败")), error);
     } finally {
       setBusy(false);
     }
+  };
+
+  const rename = () => {
+    if (!name.trim()) {
+      showValidationHint(t("请输入群名称"));
+      return;
+    }
+    void run(
+      () => renameImGroup(detail.id, name),
+      () => {
+        setEditing(false);
+        onChanged();
+      },
+    );
   };
 
   return (
@@ -665,34 +680,14 @@ function ConversationSettings({
             {editing ? (
               <Space.Compact className="full-width im-rename">
                 <Input
+                  aria-required
                   value={name}
                   maxLength={60}
                   autoFocus
                   onChange={(event) => setName(event.target.value)}
-                  onPressEnter={() =>
-                    run(
-                      () => renameImGroup(detail.id, name),
-                      () => {
-                        setEditing(false);
-                        onChanged();
-                      },
-                    )
-                  }
+                  onPressEnter={rename}
                 />
-                <Button
-                  type="primary"
-                  loading={busy}
-                  disabled={!name.trim()}
-                  onClick={() =>
-                    run(
-                      () => renameImGroup(detail.id, name),
-                      () => {
-                        setEditing(false);
-                        onChanged();
-                      },
-                    )
-                  }
-                >
+                <Button type="primary" loading={busy} onClick={rename}>
                   {t("保存")}
                 </Button>
               </Space.Compact>
@@ -848,7 +843,7 @@ export function ImPage() {
       }
       setPicker(null);
     } catch (error) {
-      toast.error(errorText(error, t("操作失败")));
+      reportError(errorText(error, t("操作失败")), error);
     } finally {
       setCreating(false);
     }

@@ -1,3 +1,4 @@
+import { reportError } from "../../../utils/diagnostics";
 import { CopyOutlined, DeleteOutlined, EditOutlined } from "@ant-design/icons";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -65,7 +66,7 @@ export function HistoryDrawer({
       void refetch();
       message.success(t("历史已清空"));
     },
-    onError: (error) => message.error(error.message),
+    onError: (error) => reportError(error.message, error),
   });
 
   return (

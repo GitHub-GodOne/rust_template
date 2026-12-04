@@ -1,3 +1,4 @@
+import type { CatalogPage } from "../app/formRequirements";
 import type { AdminMenuItem } from "../app/menu";
 import {
   type AuthDataScope,
@@ -45,6 +46,7 @@ export type LoginResponse = {
 };
 
 export type CurrentResponse = {
+  desktop_catalog?: { pages: CatalogPage[] };
   pid: string;
   name: string;
   email: string;
@@ -75,8 +77,10 @@ export async function login(payload: LoginRequest) {
 }
 
 export async function current() {
-  const response =
-    await apiClient.get<ApiResponse<CurrentResponse>>("/auth/current");
+  const response = await apiClient.get<ApiResponse<CurrentResponse>>(
+    "/auth/current",
+    { params: { desktop_catalog: true } },
+  );
   return unwrap(response.data);
 }
 

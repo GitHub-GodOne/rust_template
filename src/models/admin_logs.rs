@@ -31,6 +31,7 @@ pub async fn record(db: &DatabaseConnection, input: LogInput<'_>) {
         .map(|(_, ip, user_agent, duration)| (ip, user_agent, Some(duration)))
         .unwrap_or_default();
     let log = operation_logs::ActiveModel {
+        trace_id: Set(crate::middleware::access_log::request_id()),
         ip: Set(ip),
         user_agent: Set(user_agent),
         duration_ms: Set(duration_ms),

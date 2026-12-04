@@ -1,5 +1,6 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "antd";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   defaultAdminMenus,
@@ -10,14 +11,9 @@ import {
 import { t, tData } from "../i18n";
 import { useAuthStore } from "../stores/auth";
 
-type AdminTab = {
-  key: string;
-  label: string;
-  closable: boolean;
-};
+import { transactionLabel } from "../app/transactionCode";
 
 const homePath = "/admin/dashboard";
-const homeTab: AdminTab = { key: homePath, label: t("首页"), closable: false };
 
 function normalizeAdminPath(pathname: string) {
   return pathname === "/admin" ? homePath : pathname;
@@ -32,6 +28,9 @@ function fallbackLabel(pathname: string) {
 }
 
 export function AdminTabs() {
+  const cache = useQueryClient();
+  const user = useAuthStore((state) => state.user?.pid);
+  const codes = useAuthStore((state) => state.transactionCodes);
   const menus = useAuthStore((state) => state.menus);
   const location = useLocation();
   const navigate = useNavigate();
@@ -42,7 +41,8 @@ export function AdminTabs() {
         : defaultAdminMenus,
     [menus],
   );
-  const [tabs, setTabs] = useState<AdminTab[]>([homeTab]);
+  const [tabs, setTabs] = useState<string[]>([homePath]);
+  const tabUrls = useRef(new Map<string, string>());
   const activePath = normalizeAdminPath(location.pathname);
 
   useEffect(() => {
@@ -50,36 +50,39 @@ export function AdminTabs() {
       return;
     }
 
-    const menu = findMenuByPath(activePath, visibleMenus);
-    const nextTab: AdminTab = {
-      key: activePath,
-      label: menu ? tData(menu.label) : fallbackLabel(activePath),
-      closable: activePath !== homePath,
-    };
+    tabUrls.current.set(
+      activePath,
+      activePath + location.search + location.hash,
+    );
     setTabs((current) => {
-      if (current.some((tab) => tab.key === activePath)) {
-        return current.map((tab) =>
-          tab.key === activePath ? { ...tab, label: nextTab.label } : tab,
-        );
-      }
-      return [...current, nextTab];
+      const closed = location.state?.closedTab;
+      const next =
+        closed && current.includes(closed)
+          ? current.filter((path) => path !== closed)
+          : current;
+      return next.includes(activePath) ? next : [...next, activePath];
     });
-  }, [activePath, visibleMenus]);
+  }, [activePath, location.state, location.search, location.hash]);
 
   const closeTab = (targetKey: string) => {
     if (targetKey === homePath) {
       return;
     }
 
+    cache.removeQueries({
+      queryKey: ["article-editor", user, targetKey],
+      exact: true,
+    });
     setTabs((current) => {
-      const targetIndex = current.findIndex((tab) => tab.key === targetKey);
-      const nextTabs = current.filter((tab) => tab.key !== targetKey);
+      const targetIndex = current.indexOf(targetKey);
+      const nextTabs = current.filter((path) => path !== targetKey);
       if (targetKey === activePath) {
-        const nextActive =
-          nextTabs[Math.max(0, targetIndex - 1)]?.key ?? homePath;
-        navigate(nextActive, { replace: true });
+        const nextActive = nextTabs[Math.max(0, targetIndex - 1)] ?? homePath;
+        navigate(tabUrls.current.get(nextActive) ?? nextActive, {
+          replace: true,
+        });
       }
-      return nextTabs.length > 0 ? nextTabs : [homeTab];
+      return nextTabs.length > 0 ? nextTabs : [homePath];
     });
   };
 
@@ -90,12 +93,25 @@ export function AdminTabs() {
         type="editable-card"
         size="small"
         activeKey={activePath}
-        items={tabs.map((tab) => ({
-          key: tab.key,
-          label: tab.label,
-          closable: tab.closable,
-        }))}
-        onChange={(key) => navigate(key)}
+        items={tabs.map((path) => {
+          const menu = findMenuByPath(path, visibleMenus);
+          const label = menu ? tData(menu.label) : fallbackLabel(path);
+          const parent = path.startsWith("/admin/system/content/articles/")
+            ? "/admin/system/content"
+            : path;
+          const title = transactionLabel(
+            parent,
+            menu?.key ?? parent.split("/").pop() ?? parent,
+            label,
+            codes,
+          );
+          return {
+            key: path,
+            label: title,
+            closable: path !== homePath,
+          };
+        })}
+        onChange={(key) => navigate(tabUrls.current.get(key) ?? key)}
         onEdit={(targetKey, action) => {
           if (action === "remove" && typeof targetKey === "string") {
             closeTab(targetKey);

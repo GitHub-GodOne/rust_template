@@ -1,3 +1,4 @@
+import { reportError } from "../utils/diagnostics";
 import {
   BranchesOutlined,
   FontSizeOutlined,
@@ -21,6 +22,8 @@ import {
   message,
 } from "antd";
 import type { MenuProps } from "antd";
+import { diagnostics } from "../utils/diagnostics";
+import { HistoryOutlined } from "@ant-design/icons";
 import { Fragment, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { current, logout, switchCurrentDepartment } from "../api/auth";
@@ -79,6 +82,7 @@ export function HeaderBar({
         roles: session.roles,
         permissions: session.permissions,
         menus: session.menus,
+        desktopCatalog: session.desktop_catalog,
         tenant: session.tenant ?? null,
         departments: session.departments,
         currentDepartment: session.current_department ?? null,
@@ -86,8 +90,8 @@ export function HeaderBar({
         effectiveDataScope: session.effective_data_scope,
       });
       message.success(t("当前部门已切换"));
-    } catch {
-      message.error(t("部门切换失败"));
+    } catch (error) {
+      reportError(t("部门切换失败"),error);
     } finally {
       setSwitchingDepartment(false);
     }
@@ -190,6 +194,7 @@ export function HeaderBar({
             onClick={onOpenMenuSearch}
           />
         </Tooltip>
+        <Tooltip title={t("错误记录")}><Button type="text" className="admin-icon-button" aria-label={t("错误记录")} icon={<HistoryOutlined />} onClick={diagnostics.history} /></Tooltip>
         <RemoteAudioIndicator />
         <NotificationBell />
         <ThemeSwitch />

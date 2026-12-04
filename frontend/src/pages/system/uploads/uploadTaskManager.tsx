@@ -1,3 +1,4 @@
+import { reportError } from "../../../utils/diagnostics";
 import {
   CheckCircleOutlined,
   CloudSyncOutlined,
@@ -314,7 +315,7 @@ export function useUploadTaskManager({
         setTaskRunning(task.id);
       }
       if (lifecycle?.onError) lifecycle.onError(error);
-      else message.error(error instanceof Error ? error.message : t("分片上传失败"));
+      else reportError(error instanceof Error ? error.message : t("分片上传失败"), error);
       queryClient.invalidateQueries({ queryKey: ["admin-upload-tasks"] });
       return "failed" as const;
     }
@@ -345,8 +346,8 @@ export function useUploadTaskManager({
       queryClient.invalidateQueries({ queryKey: ["admin-uploads"] });
       queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
     } catch (error) {
-      message.error(
-        error instanceof Error ? error.message : t("入库任务提交失败"),
+      reportError(
+        error instanceof Error ? error.message : t("入库任务提交失败"), error,
       );
       queryClient.invalidateQueries({ queryKey: ["admin-upload-tasks"] });
     }

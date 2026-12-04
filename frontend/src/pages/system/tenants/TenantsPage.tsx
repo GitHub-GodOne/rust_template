@@ -5,7 +5,7 @@ import {
   PlusOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Form, Input, Modal, Popconfirm, Space, Switch, message } from "antd";
+import { Input, Modal, Popconfirm, Space, Switch, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useState } from "react";
 import {
@@ -16,6 +16,7 @@ import {
   fetchTenants,
   updateTenant,
 } from "../../../api/admin/tenants";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
@@ -187,6 +188,8 @@ export function TenantsPage() {
         confirmLoading={saveMutation.isPending}
       >
         <Form
+          catalogPage="tenants"
+          operation={editing ? "Update" : "Create"}
           form={form}
           layout="vertical"
           onFinish={(values) => saveMutation.mutate(values)}

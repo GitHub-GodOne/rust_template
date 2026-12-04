@@ -1,3 +1,4 @@
+import { reportError } from "../../../utils/diagnostics";
 import { message } from "antd";
 import { useRef, useState } from "react";
 import { t } from "../../../i18n";
@@ -44,8 +45,8 @@ export function useFinderUpload(
 					else succeeded += 1;
 				} catch (error) {
 					failed += 1;
-					message.error(
-						`${file.name}：${error instanceof Error ? error.message : t("上传失败")}`,
+					reportError(
+						`${file.name}：${error instanceof Error ? error.message : t("上传失败")}`, error,
 					);
 				}
 			}
@@ -74,7 +75,7 @@ export function useFinderUpload(
 		pending.current = pending.current
 			.then(() => run(files))
 			.catch((error) => {
-				message.error(error instanceof Error ? error.message : t("上传失败"));
+				reportError(error instanceof Error ? error.message : t("上传失败"), error);
 			});
 	};
 

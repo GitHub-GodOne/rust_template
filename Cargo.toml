@@ -1,4 +1,5 @@
 [workspace]
+members = ["blog"]
 
 # Apply release settings to the workspace root. The nested `rathole` crate's
 # profile is ignored by Cargo when it is not declared here.
@@ -23,6 +24,8 @@ default-run = "gpt_images-cli"
 loco-rs = { version = "0.16" }
 
 [dependencies]
+tempfile = "3"
+timefold-blog = { path = "blog" }
 loco-rs = { workspace = true  }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }

@@ -1,3 +1,4 @@
+import { reportError } from "../../../utils/diagnostics";
 import {
   ApiOutlined,
   CodeOutlined,
@@ -304,7 +305,7 @@ export function DatabasePage() {
       }
       setLoadedKeys((current) => [...new Set([...current, key])]);
     } catch (error) {
-      message.error((error as Error).message);
+      reportError((error as Error).message, error);
       setExpandedKeys((current) => current.filter((item) => item !== key));
     }
   };
@@ -337,7 +338,7 @@ export function DatabasePage() {
             : ["d", ref[1], ref[2]]
           : ["s", ref[1], ref[2], ref[3]];
       void loadObjects(ref[1], ref[2], ref[3]).catch((error: Error) =>
-        message.error(error.message),
+        reportError(error.message, error),
       );
       setLoadedKeys((current) => [...new Set([...current, nodeKey(parent)])]);
     }
@@ -506,7 +507,7 @@ export function DatabasePage() {
       okButtonProps: { danger: true },
       onOk: () =>
         onOk().catch((error: Error) => {
-          message.error(error.message);
+          reportError(error.message, error);
           throw error;
         }),
     });
@@ -524,7 +525,7 @@ export function DatabasePage() {
       format,
     )
       .then((count) => message.success(t("已导出 {0} 行", count)))
-      .catch((error: Error) => message.error(error.message || t("导出失败")))
+      .catch((error: Error) => reportError(error.message || t("导出失败"), error))
       .finally(hide);
   };
 

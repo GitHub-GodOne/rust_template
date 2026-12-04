@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { confirmPassword } from "../api/profile";
 import { registerReauthOpener } from "../api/reauth";
 import { t } from "../i18n";
+import { reportError, showValidationHint } from "../utils/diagnostics";
 
 /**
  * Asks for the sign-in password when the server answers REAUTH_REQUIRED
@@ -37,7 +38,7 @@ export function ReauthHost() {
 
   const submit = async () => {
     if (!password) {
-      setError(t("请输入登录密码"));
+      showValidationHint(t("请输入登录密码"));
       return;
     }
     setSubmitting(true);
@@ -45,7 +46,9 @@ export function ReauthHost() {
       await confirmPassword(password);
       finish(true);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : t("确认失败"));
+      const message = reason instanceof Error ? reason.message : t("确认失败");
+      setError(message);
+      reportError(message, reason);
     } finally {
       setSubmitting(false);
     }
@@ -79,6 +82,7 @@ export function ReauthHost() {
         <Alert type="error" showIcon message={error} className="reauth-error" />
       ) : null}
       <Input.Password
+        aria-required
         autoFocus
         value={password}
         autoComplete="current-password"

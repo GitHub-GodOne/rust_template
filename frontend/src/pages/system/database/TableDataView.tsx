@@ -1,3 +1,4 @@
+import { reportError } from "../../../utils/diagnostics";
 import {
   CodeOutlined,
   DeleteOutlined,
@@ -372,7 +373,7 @@ export function TableDataView({
       resetChanges();
       void rowsQuery.refetch();
     },
-    onError: (error) => message.error(error.message),
+    onError: (error) => reportError(error.message, error),
   });
 
   const exportRows = (format: DbExportFormat) => {
@@ -383,7 +384,7 @@ export function TableDataView({
       format,
     )
       .then((count) => message.success(t("已导出 {0} 行", count)))
-      .catch((error: Error) => message.error(error.message || t("导出失败")))
+      .catch((error: Error) => reportError(error.message || t("导出失败"), error))
       .finally(hide);
   };
 

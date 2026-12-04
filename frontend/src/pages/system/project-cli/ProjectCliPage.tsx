@@ -1,3 +1,4 @@
+import { reportError } from "../../../utils/diagnostics";
 import {
   ArrowLeftOutlined,
   BuildOutlined,
@@ -183,7 +184,7 @@ export function ProjectCliPage() {
       queryClient.setQueryData(["project-cli", "catalog"], data);
       message.success(t("已重新读取 {0} 条命令", data.commands.length));
     },
-    onError: (error) => message.error(errorText(error)),
+    onError: (error) => reportError(errorText(error), error),
   });
 
   const sections = useMemo(
@@ -645,7 +646,7 @@ function CommandPanel({
       setConfirmOpen(false);
       onStarted(summary);
     },
-    onError: (error) => message.error(errorText(error)),
+    onError: (error) => reportError(errorText(error), error),
   });
 
   const start = () => {
@@ -662,7 +663,7 @@ function CommandPanel({
       await navigator.clipboard.writeText(preview);
       message.success(t("命令已复制"));
     } catch {
-      message.error(t("复制失败，请手动选择命令文本"));
+      reportError(t("复制失败，请手动选择命令文本"));
     }
   };
 
@@ -876,7 +877,7 @@ function RunConsole({
   const cancel = useMutation({
     mutationFn: (id: number) => cancelProjectCliRun(id),
     onSuccess: onChanged,
-    onError: (caught) => message.error(errorText(caught)),
+    onError: (caught) => reportError(errorText(caught), caught),
   });
 
   // Follow new output unless the user scrolled up to read.

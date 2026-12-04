@@ -258,10 +258,7 @@ async fn audit_request(State(ctx): State<AppContext>, request: Request, next: Ne
     } else {
         (response, None)
     };
-    let trace_id = header_text(
-        response.headers(),
-        header::HeaderName::from_static("x-request-id"),
-    );
+    let trace_id = super::access_log::request_id();
     let level = if status.is_server_error() {
         "error"
     } else if status.is_client_error() {

@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use axum::Router as AxumRouter;
+use futures_util::FutureExt;
 use loco_rs::{
     app::{AppContext, Hooks, Initializer},
     bgworker::{BackgroundWorker, Queue},
@@ -72,16 +73,44 @@ impl Hooks for App {
         ))
         .await?;
         let shutdown_ctx = ctx.clone();
-        axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
+        let shutdown = async move {
             shutdown_signal().await;
             tracing::info!("shutting down...");
             Self::on_shutdown(&shutdown_ctx).await;
-        })
-        .await?;
+        }
+        .boxed()
+        .shared();
+        let admin = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown.clone());
+        let blog = timefold_blog::config::BlogConfig::from_settings(ctx.config.settings.as_ref())
+            .map_err(|e| loco_rs::Error::Message(e.to_string()))?;
+        if blog.enabled && blog.mode == timefold_blog::config::Mode::Integrated {
+            if !matches!(
+                &ctx.db,
+                sea_orm::DatabaseConnection::SqlxPostgresPoolConnection(_)
+            ) {
+                return Err(loco_rs::Error::Message("博客需要 PostgreSQL 数据库".into()));
+            }
+            let address = blog.address();
+            let listener = crate::services::listener::bind(&address.to_string())
+                .await
+                .map_err(|e| loco_rs::Error::Message(format!("博客监听 {address} 失败：{e}")))?;
+            let pages = timefold_blog::router(ctx)
+                .await
+                .map_err(|e| loco_rs::Error::Message(format!("博客初始化失败：{e:#}")))?;
+            tracing::info!(%address,"blog listening");
+            let public = axum::serve(
+                listener,
+                pages.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown);
+            tokio::try_join!(async { admin.await }, async { public.await })?;
+        } else {
+            admin.await?;
+        }
         Ok(())
     }
 
@@ -149,8 +178,6 @@ impl Hooks for App {
         stack.push(Box::new(
             crate::middleware::compression::CompressionMiddleware,
         ));
-        // Outermost of ours, so it sees what actually goes on the wire.
-        stack.push(Box::new(crate::middleware::access_log::AccessLogMiddleware));
         stack.push(Box::new(
             crate::middleware::api_key_auth::ApiKeyAuthMiddleware::new(ctx),
         ));
@@ -160,6 +187,7 @@ impl Hooks for App {
         stack.push(Box::new(
             crate::middleware::static_hosting::StaticHostingMiddleware::new(ctx),
         ));
+        stack.push(Box::new(crate::middleware::access_log::AccessLogMiddleware));
         stack
     }
 

@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block content %}
+<div class="reading-progress"></div><div class="article-head"><a class="backlink" href="/">← 全部文章</a><p class="eyebrow"><i></i><a href="/?category={{ a.category_slug | urlencode_strict }}">{{ a.category }}</a></p>
+<h1>{{ a.title }}</h1><p class="article-meta">{{ a.day }} <span>·</span> 约 {{ minutes }} 分钟</p></div>
+<div class="reading"><div>{% if cover %}<img class="article-cover" loading="lazy" referrerpolicy="no-referrer" alt="" src="{{ cover }}">{% endif %}
+<article class="prose">{{ body | safe }}</article><button class="share" type="button" hidden>复制文章链接</button>
+<nav class="neighbors">{% if newer %}<a href="/articles/{{ newer.slug }}"><small>较新一篇</small><strong>{{ newer.title }}</strong></a>{% endif %}{% if older %}<a href="/articles/{{ older.slug }}"><small>较早一篇</small><strong>{{ older.title }}</strong></a>{% endif %}</nav>
+{% if comments_enabled %}<section class="discussion" id="comments"><h2>留言</h2>{% for c in comments %}<article><b>{{ c.author }}</b> <time>{{ c.day }}</time><p>{{ c.body }}</p></article>{% endfor %}
+{% if submitted %}<p role="status">留言已提交，等待审核。</p>{% endif %}
+<form method="post" action="/articles/{{ a.slug }}/comments"><label>昵称<input name="author" maxlength="48" autocomplete="nickname" required></label><label>留言<textarea name="message" maxlength="2000" rows="3" required></textarea></label><button>提交留言</button><small>审核后显示</small></form></section>{% endif %}</div>
+{% if toc %}<aside class="toc"><h2>文章目录</h2>{% for h in toc %}<a href="#section-{{ loop.index }}">{{ h }}</a>{% endfor %}</aside>{% endif %}</div>
+{% endblock content %}
+

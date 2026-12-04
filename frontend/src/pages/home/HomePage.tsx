@@ -1,5 +1,4 @@
 import {
-  AppstoreOutlined,
   BellOutlined,
   CheckCircleFilled,
   CloseCircleFilled,
@@ -34,8 +33,7 @@ import {
   type DashboardTodo,
   fetchDashboardOverview,
 } from "../../api/admin/dashboard";
-import { defaultAdminMenus, mergeMenuItems } from "../../app/menu";
-import { renderMenuIcon } from "../../layouts/icons";
+import { HomeTransactions } from "./HomeTransactions";
 import { useAuthStore } from "../../stores/auth";
 import { ActivityTrend } from "./ActivityTrend";
 import {
@@ -47,7 +45,6 @@ import {
   isOverdue,
   levelLabels,
   pendingTodoTotal,
-  pickQuickEntries,
   sortTodos,
   workOrderPriorityColors,
   workOrderPriorityLabels,
@@ -292,31 +289,21 @@ export function HomePage() {
   const roles = useAuthStore((state) => state.roles);
   const tenant = useAuthStore((state) => state.tenant);
   const currentDepartment = useAuthStore((state) => state.currentDepartment);
-  const menus = useAuthStore((state) => state.menus);
-  const hasPermission = useAuthStore((state) => state.hasPermission);
-  // Subscribe so shortcuts re-filter once the session permissions arrive.
-  useAuthStore((state) => state.permissions);
-
   const overviewQuery = useQuery({
     queryKey: ["admin-dashboard-overview"],
     queryFn: fetchDashboardOverview,
     refetchInterval: REFRESH_INTERVAL_MS,
   });
 
-  const quickEntries = pickQuickEntries(
-    menus.length > 0
-      ? mergeMenuItems(menus, defaultAdminMenus)
-      : defaultAdminMenus,
-    hasPermission,
-  );
-
+  const transactions = user && <HomeTransactions key={user.pid} pid={user.pid} />;
   if (overviewQuery.isPending) {
-    return <HomeSkeleton />;
+    return <><div className="home-page">{transactions}</div><HomeSkeleton /></>;
   }
 
   if (overviewQuery.isError) {
     return (
       <div className="home-page">
+        {transactions}
         <Alert
           type="error"
           showIcon
@@ -529,6 +516,7 @@ export function HomePage() {
           </div>
         </div>
       </Card>
+      {transactions}
 
       {kpis.length > 0 && (
         <div className="home-kpi-grid">
@@ -557,7 +545,7 @@ export function HomePage() {
       )}
 
       <Row gutter={[16, 16]} className="home-row">
-        <Col xs={24} xl={quickEntries.length > 0 ? 16 : 24}>
+        <Col xs={24} xl={24}>
           <SectionCard
             title={t("待办事项")}
             extra={
@@ -573,35 +561,6 @@ export function HomePage() {
             <TodoList todos={overview.todos} />
           </SectionCard>
         </Col>
-        {quickEntries.length > 0 && (
-          <Col xs={24} xl={8}>
-            <SectionCard
-              title={
-                <span>
-                  <AppstoreOutlined /> {t("快捷入口")}
-                </span>
-              }
-            >
-              <div className="home-shortcuts">
-                {quickEntries.map((entry) => (
-                  <button
-                    key={entry.path}
-                    type="button"
-                    className="home-shortcut"
-                    onClick={() => entry.path && navigate(entry.path)}
-                  >
-                    <span className="home-shortcut-icon" aria-hidden="true">
-                      {renderMenuIcon(entry.icon)}
-                    </span>
-                    <span className="home-shortcut-label">
-                      {entry.label ?? entry.title}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </SectionCard>
-          </Col>
-        )}
       </Row>
 
       <Row gutter={[16, 16]} align="top" className="home-row">

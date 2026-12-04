@@ -24,6 +24,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import type { IDisposable } from "@xterm/xterm";
+import { reportError, showValidationHint } from "../../../utils/diagnostics";
 import "@xterm/xterm/css/xterm.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -505,7 +506,10 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
       );
       return true;
     } catch (error) {
-      message.error(error instanceof Error ? error.message : t("保存失败"));
+      reportError(
+        error instanceof Error ? error.message : t("保存失败"),
+        error,
+      );
       return false;
     }
   };
@@ -917,7 +921,10 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
       await writeClipboardText(text);
       message.success(selected ? t("已复制选中内容") : t("已复制终端内容"));
     } catch (error) {
-      message.error(error instanceof Error ? error.message : t("复制失败"));
+      reportError(
+        error instanceof Error ? error.message : t("复制失败"),
+        error,
+      );
     } finally {
       runtime.terminal.focus();
     }
@@ -1161,12 +1168,12 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
     async (sessionIdValue: string) => {
       const session = sessions.find((item) => item.id === sessionIdValue);
       if (!session?.targetKey) {
-        message.warning(t("请先选择 SSH 目标"));
+        showValidationHint(t("请先选择 SSH 目标"));
         return;
       }
       const runtime = runtimeMapRef.current.get(sessionIdValue);
       if (!runtime) {
-        message.error(t("终端尚未就绪，请稍后再试"));
+        reportError(t("终端尚未就绪，请稍后再试"));
         return;
       }
       const reconnectAttempt = reconnectAttemptsRef.current.get(sessionIdValue);
@@ -1678,7 +1685,10 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
         }));
         void sessionsQuery.refetch();
       } catch (error) {
-        message.error(error instanceof Error ? error.message : t("重命名失败"));
+        reportError(
+          error instanceof Error ? error.message : t("重命名失败"),
+          error,
+        );
         return;
       } finally {
         setRenameSaving(false);
@@ -2381,8 +2391,9 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
                   message.success(t("已复制"));
                   setCopySheetText(null);
                 } catch (error) {
-                  message.error(
+                  reportError(
                     error instanceof Error ? error.message : t("复制失败"),
+                    error,
                   );
                 }
               }}

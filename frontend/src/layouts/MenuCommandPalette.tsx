@@ -7,68 +7,16 @@ import { Button, Empty, Input, Modal, Typography } from "antd";
 import type { InputRef } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import {
-  type AdminMenuItem,
-  defaultAdminMenus,
-  mergeMenuItems,
-} from "../app/menu";
-import { t, tData } from "../i18n";
+import { defaultAdminMenus, mergeMenuItems } from "../app/menu";
+import { t } from "../i18n";
 import { useAuthStore } from "../stores/auth";
 import { renderMenuIcon } from "./icons";
 
-type MenuDestination = {
-  key: string;
-  label: string;
-  path: string;
-  icon?: string;
-  parents: string[];
-  searchText: string;
-};
-
-function normalizeSearchText(value: string) {
-  return value.normalize("NFKC").toLocaleLowerCase().trim();
-}
-
-function collectMenuDestinations(
-  menus: AdminMenuItem[],
-  hasPermission: (permission?: string) => boolean,
-  parents: string[] = [],
-): MenuDestination[] {
-  return menus.flatMap((item) => {
-    if (!hasPermission(item.permission ?? item.permission_code)) {
-      return [];
-    }
-
-    const translatedLabel = tData(item.label);
-    const translatedTitle = tData(item.title);
-    const nextParents = [...parents, translatedLabel];
-    const destination = item.path
-      ? [
-          {
-            key: item.path,
-            label: translatedLabel,
-            path: item.path,
-            icon: item.icon,
-            parents,
-            searchText: normalizeSearchText(
-              [translatedLabel, translatedTitle, item.path, ...nextParents]
-                .filter(Boolean)
-                .join(" "),
-            ),
-          },
-        ]
-      : [];
-
-    return [
-      ...destination,
-      ...collectMenuDestinations(
-        item.children ?? [],
-        hasPermission,
-        nextParents,
-      ),
-    ];
-  });
-}
+import {
+  type MenuDestination,
+  collectMenuDestinations,
+  normalizeSearchText,
+} from "../app/menuDestinations";
 
 export function MenuCommandPalette({
   open,
@@ -77,6 +25,7 @@ export function MenuCommandPalette({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const codes = useAuthStore((state) => state.transactionCodes);
   const menus = useAuthStore((state) => state.menus);
   const roles = useAuthStore((state) => state.roles);
   const permissions = useAuthStore((state) => state.permissions);
@@ -99,10 +48,19 @@ export function MenuCommandPalette({
       permissions.includes(permission),
     [permissions, roles],
   );
-  const destinations = useMemo(
-    () => collectMenuDestinations(visibleMenus, hasPermission),
-    [hasPermission, visibleMenus],
-  );
+  const destinations = useMemo(() => {
+    const entries = collectMenuDestinations(visibleMenus, hasPermission, codes);
+    if (!entries.some((item) => item.path === "/admin/profile")) {
+      entries.push(
+        ...collectMenuDestinations(
+          [{ key: "profile", path: "/admin/profile", label: t("个人中心") }],
+          hasPermission,
+          codes,
+        ),
+      );
+    }
+    return entries;
+  }, [hasPermission, visibleMenus, codes]);
   const normalizedQuery = normalizeSearchText(query);
   const filteredDestinations = useMemo(
     () =>
@@ -172,7 +130,7 @@ export function MenuCommandPalette({
           ref={inputRef}
           value={query}
           variant="borderless"
-          placeholder={t("搜索菜单或功能")}
+          placeholder={t("输入交易码或菜单名称")}
           aria-label={t("搜索菜单")}
           aria-controls="menu-command-results"
           aria-expanded={open}
@@ -243,15 +201,7 @@ export function MenuCommandPalette({
                 </span>
                 <span className="menu-command-option-copy">
                   <strong>{destination.label}</strong>
-                  <span>
-                    {destination.parents.length
-                      ? destination.parents.join(" / ")
-                      : destination.path}
-                  </span>
                 </span>
-                <code className="menu-command-option-path">
-                  {destination.path}
-                </code>
                 {active ? (
                   <EnterOutlined className="menu-command-enter" aria-hidden />
                 ) : null}

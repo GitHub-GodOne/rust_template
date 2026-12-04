@@ -12,7 +12,6 @@ import {
   Button,
   Descriptions,
   Drawer,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -51,6 +50,7 @@ import {
   rejectPaymentRefund,
   updatePaymentChannel,
 } from "../../../api/admin/payments";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";

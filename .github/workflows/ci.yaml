@@ -44,6 +44,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build embedded admin and blog frontends
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          npm --prefix blog/front ci
+          npm --prefix blog/front run build
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
       - name: Run cargo clippy
@@ -89,13 +99,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - name: Setup node
+      - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: ${{matrix.node-version}}
-      - name: Build frontend
-        run: npm install && npm run build
-        working-directory: ./frontend
+          node-version: 22
+      - name: Build embedded admin and blog frontends
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          npm --prefix blog/front ci
+          npm --prefix blog/front run build
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
       - name: Run cargo test

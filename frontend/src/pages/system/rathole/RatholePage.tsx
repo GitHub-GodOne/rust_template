@@ -11,7 +11,6 @@ import {
   Alert,
   Button,
   Divider,
-  Form,
   Input,
   Modal,
   Popconfirm,
@@ -36,6 +35,7 @@ import {
   updateRatholeProfile,
   validateRatholeProfile,
 } from "../../../api/admin/rathole";
+import { Form, rejectInvalidForm } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
@@ -265,6 +265,7 @@ export function RatholePage() {
           onOk={() =>
             form
               .validateFields()
+              .catch(rejectInvalidForm)
               .then(async (v) => {
                 const payload = {
                   ...v,

@@ -20,7 +20,6 @@ import {
   Button,
   Dropdown,
   Empty,
-  Form,
   Input,
   Modal,
   Segmented,
@@ -58,9 +57,9 @@ import {
   updateManagedFileContent,
   uploadManagedFile,
 } from "../../../api/admin/files";
+import { Form } from "../../../components/Form";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { FinderItems } from "../../../components/admin/finder/FinderItems";
-import { FinderUploadArea } from "../../../components/admin/finder/FinderUploadArea";
 import {
   FinderProgress,
   FinderShell,
@@ -68,6 +67,7 @@ import {
   FinderSidebarSection,
   FinderTree,
 } from "../../../components/admin/finder/FinderShell";
+import { FinderUploadArea } from "../../../components/admin/finder/FinderUploadArea";
 import {
   type FinderItem,
   finderKindOf,
@@ -80,6 +80,7 @@ import {
 import { useFinderUpload } from "../../../components/admin/finder/useFinderUpload";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 import { decodeTextBlob } from "../../../utils/textEncoding";
 import { fileKind, formatBytes } from "../uploads/uploadTaskManager";
 
@@ -351,8 +352,9 @@ export function FilesPage() {
       })
       .catch((error) => {
         if (!cancelled) {
-          message.error(
+          reportError(
             error instanceof Error ? error.message : t("目录树加载失败"),
+            error,
           );
         }
       });
@@ -401,8 +403,9 @@ export function FilesPage() {
       loadTreeChildren(currentPath);
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("创建文件夹失败"),
+        error,
       );
     },
   });
@@ -438,7 +441,10 @@ export function FilesPage() {
       }
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("创建文件失败"));
+      reportError(
+        error instanceof Error ? error.message : t("创建文件失败"),
+        error,
+      );
     },
   });
 
@@ -464,7 +470,10 @@ export function FilesPage() {
       }
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("重命名失败"));
+      reportError(
+        error instanceof Error ? error.message : t("重命名失败"),
+        error,
+      );
     },
   });
 
@@ -499,8 +508,9 @@ export function FilesPage() {
       }
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("访问设置保存失败"),
+        error,
       );
     },
   });
@@ -527,8 +537,9 @@ export function FilesPage() {
       }
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("文件内容保存失败"),
+        error,
       );
     },
   });
@@ -549,7 +560,10 @@ export function FilesPage() {
       }
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("删除失败"));
+      reportError(
+        error instanceof Error ? error.message : t("删除失败"),
+        error,
+      );
     },
   });
 
@@ -569,7 +583,10 @@ export function FilesPage() {
       URL.revokeObjectURL(url);
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("下载失败"));
+      reportError(
+        error instanceof Error ? error.message : t("下载失败"),
+        error,
+      );
     },
   });
 
@@ -658,7 +675,7 @@ export function FilesPage() {
       setContentEditing(null);
       const reason =
         error instanceof Error ? error.message : t("文件内容加载失败");
-      message.error(reason);
+      reportError(reason, error);
     } finally {
       if (editorRequestId.current === requestId) {
         setEditorLoading(false);
@@ -668,11 +685,11 @@ export function FilesPage() {
 
   const saveContent = () => {
     if (!rootKey || !contentEditing) {
-      message.error(t("请选择要编辑的文件"));
+      reportError(t("请选择要编辑的文件"));
       return;
     }
     if (editorOverLimit) {
-      message.error(t("文件超过 1 MiB，无法保存"));
+      reportError(t("文件超过 1 MiB，无法保存"));
       return;
     }
     updateContentMutation.mutate({
@@ -734,7 +751,7 @@ export function FilesPage() {
       const reason =
         error instanceof Error ? error.message : t("文件预览加载失败");
       setPreviewError(reason);
-      message.error(reason);
+      reportError(reason, error);
     } finally {
       setPreviewLoading(false);
     }
@@ -768,7 +785,7 @@ export function FilesPage() {
       );
       message.success(t("URL 已复制"));
     } catch {
-      message.error(t("复制失败，请检查浏览器权限"));
+      reportError(t("复制失败，请检查浏览器权限"));
     }
   };
 
@@ -1162,7 +1179,11 @@ export function FilesPage() {
         }
         overlay={
           uploadProgress ? (
-            <FinderProgress name={uploadProgress.name} percent={uploadProgress.percent} batch={uploadProgress} />
+            <FinderProgress
+              name={uploadProgress.name}
+              percent={uploadProgress.percent}
+              batch={uploadProgress}
+            />
           ) : null
         }
       >

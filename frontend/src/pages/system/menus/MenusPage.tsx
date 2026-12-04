@@ -6,7 +6,6 @@ import {
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -29,12 +28,14 @@ import {
   updateMenu,
 } from "../../../api/admin/menus";
 import { current } from "../../../api/auth";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
 import { menuIconOptions, renderMenuIcon } from "../../../layouts/icons";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 
 type MenuTreeNode = Omit<MenuRecord, "children"> & {
   key: number;
@@ -247,7 +248,10 @@ export function MenusPage() {
       if (context?.previousTree) {
         setMenuTree(context.previousTree);
       }
-      message.error(error instanceof Error ? error.message : t("菜单排序失败"));
+      reportError(
+        error instanceof Error ? error.message : t("菜单排序失败"),
+        error,
+      );
     },
   });
   const deleteMutation = useMutation({
@@ -429,6 +433,8 @@ export function MenusPage() {
         width={720}
       >
         <Form
+          catalogPage="menus"
+          operation={editing ? "Update" : "Create"}
           form={form}
           layout="vertical"
           onFinish={(values) => saveMutation.mutate(values)}

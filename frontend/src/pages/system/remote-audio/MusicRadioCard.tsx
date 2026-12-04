@@ -11,7 +11,6 @@ import {
   Button,
   Card,
   Empty,
-  Form,
   Input,
   Modal,
   Popconfirm,
@@ -23,16 +22,18 @@ import {
 } from "antd";
 import { useState } from "react";
 import {
-  deleteMusicStation,
-  fetchMusicStations,
   type MusicStation,
   type MusicStationDraft,
   type MusicTrack,
   type RadioMaterial,
+  deleteMusicStation,
+  fetchMusicStations,
   saveMusicStation,
 } from "../../../api/admin/musicRadio";
+import { Form } from "../../../components/Form";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 
 import { MusicMaterialBrowser } from "./MusicMaterialBrowser";
 
@@ -91,7 +92,7 @@ function StationEditor({
       message.success(t("保存成功"));
       onClose();
     },
-    onError: (error) => message.error(error.message),
+    onError: (error) => reportError(error.message, error),
   });
 
   const add = async () => {
@@ -350,7 +351,7 @@ export function MusicRadioCard() {
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: stationsKey });
     },
-    onError: (error) => message.error(error.message),
+    onError: (error) => reportError(error.message, error),
   });
   if (editing && canEdit)
     return (

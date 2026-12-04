@@ -580,7 +580,7 @@ async fn assert_bucket_visible(
     ensure_tenant_allowed(&scope, bucket.tenant_id)
 }
 
-fn ensure_tenant_allowed(scope: &EffectiveDataScope, tenant_id: i32) -> ApiResult<()> {
+pub(super) fn ensure_tenant_allowed(scope: &EffectiveDataScope, tenant_id: i32) -> ApiResult<()> {
     match scope {
         EffectiveDataScope::All => Ok(()),
         EffectiveDataScope::Tenant {

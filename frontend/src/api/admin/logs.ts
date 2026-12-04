@@ -28,6 +28,7 @@ export type LogRecord = {
 
 export type LogFilters = {
   keyword?: string;
+  trace_id?: string;
   level?: string;
   log_type?: string;
   module?: string;

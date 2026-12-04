@@ -57,9 +57,54 @@ pub async fn list(
     State(ctx): State<AppContext>,
     Query(params): Query<PageParams>,
 ) -> ApiResult<Response> {
-    let actor = authorize(&ctx, &auth, "system:department:list").await?;
+    Ok(responses::ok(department_page(&ctx, &auth, &params).await?))
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct DepartmentLookup {
+    #[serde(flatten)]
+    page: PageResponse<DepartmentRecord>,
+    writeback: Vec<LookupMapping>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct LookupMapping {
+    source: &'static str,
+    target: &'static str,
+}
+
+#[utoipa::path(get, path = "/api/admin/departments/lookup", tag = "admin-departments",
+    security(("bearer_auth" = [])), params(PageParams),
+    responses((status = 200, body = ApiResponse<DepartmentLookup>)))]
+#[debug_handler]
+pub async fn lookup(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+    Query(params): Query<PageParams>,
+) -> ApiResult<Response> {
+    Ok(responses::ok(DepartmentLookup {
+        page: department_page(&ctx, &auth, &params).await?,
+        writeback: vec![
+            LookupMapping {
+                source: "id",
+                target: "department_id",
+            },
+            LookupMapping {
+                source: "name",
+                target: "department_name",
+            },
+        ],
+    }))
+}
+
+async fn department_page(
+    ctx: &AppContext,
+    auth: &auth::JWT,
+    params: &PageParams,
+) -> ApiResult<PageResponse<DepartmentRecord>> {
+    let actor = authorize(ctx, auth, "system:department:list").await?;
     let scope = rbac::resolve_data_scope(&ctx.db, &actor).await?;
-    ensure_department_feature_enabled(&ctx, &scope).await?;
+    ensure_department_feature_enabled(ctx, &scope).await?;
 
     let page = params.page();
     let page_size = params.page_size();
@@ -86,12 +131,12 @@ pub async fn list(
         .map(DepartmentRecord::from)
         .collect();
 
-    Ok(responses::ok(PageResponse {
+    Ok(PageResponse {
         items,
         page,
         page_size,
         total,
-    }))
+    })
 }
 
 #[utoipa::path(

@@ -6,7 +6,6 @@ import {
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -27,6 +26,7 @@ import {
   updateDepartment,
 } from "../../../api/admin/departments";
 import { fetchTenants } from "../../../api/admin/tenants";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
@@ -225,6 +225,8 @@ export function DepartmentsPage() {
         confirmLoading={saveMutation.isPending}
       >
         <Form
+          catalogPage="departments"
+          operation={editing ? "Update" : "Create"}
           form={form}
           layout="vertical"
           onFinish={(values) => saveMutation.mutate(values)}

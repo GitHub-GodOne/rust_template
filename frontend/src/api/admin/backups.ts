@@ -40,10 +40,30 @@ export type RestoreRecord = {
 };
 
 export type BackupDestination = {
+  kind: "library" | "telegram";
   id: string;
   name?: string | null;
   enabled: boolean;
 };
+
+type BackupArchive = {
+  database: string | null;
+  server_version: string | null;
+  dump_version: string | null;
+  full_restore_only: number;
+  tables: { id: number; schema: string; name: string }[];
+};
+
+// These synchronous endpoints may legitimately outlive the normal API timeout.
+const longOperation = { timeout: 0 };
+
+export async function fetchBackupArchive(id: number) {
+  const response = await apiClient.get<ApiResponse<BackupArchive>>(
+    `/admin/backups/${id}/archive`,
+    longOperation,
+  );
+  return unwrap(response.data);
+}
 
 export async function fetchBackupDestinations() {
   const response = await apiClient.get<ApiResponse<BackupDestination[]>>(
@@ -74,13 +94,16 @@ export async function createBackup(
   const response = await apiClient.post<ApiResponse<BackupRecord>>(
     "/admin/backups",
     payload,
+    longOperation,
   );
   return unwrap(response.data);
 }
 
-export async function deliverBackup(id: number) {
+export async function deliverBackup(id: number, targets?: string[]) {
   const response = await apiClient.post<ApiResponse<BackupRecord>>(
     `/admin/backups/${id}/deliver`,
+    targets ? { delivery_targets: targets } : undefined,
+    longOperation,
   );
   return unwrap(response.data);
 }
@@ -94,11 +117,12 @@ export async function fetchBackupRestores(id: number) {
 
 export async function restoreBackup(
   id: number,
-  payload: { confirm_phrase: string },
+  payload: { confirm_phrase: string; table_ids?: number[] },
 ) {
   const response = await apiClient.post<ApiResponse<RestoreRecord>>(
     `/admin/backups/${id}/restore`,
     payload,
+    longOperation,
   );
   return unwrap(response.data);
 }

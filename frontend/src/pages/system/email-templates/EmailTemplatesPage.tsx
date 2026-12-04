@@ -10,7 +10,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Descriptions,
   Drawer,
-  Form,
   Input,
   Modal,
   Popconfirm,
@@ -33,11 +32,13 @@ import {
   testSendEmailTemplate,
   updateEmailTemplate,
 } from "../../../api/admin/emailTemplates";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
+import { reportError } from "../../../utils/diagnostics";
 
 const templateTypeOptions = [
   { value: "auth", label: t("认证") },
@@ -68,7 +69,7 @@ function parseJsonInput(value: string) {
   try {
     return JSON.parse(value || "{}");
   } catch {
-    message.error(t("变量 JSON 格式不正确"));
+    reportError(t("变量 JSON 格式不正确"));
     return undefined;
   }
 }

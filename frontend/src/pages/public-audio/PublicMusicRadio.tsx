@@ -7,6 +7,7 @@ import {
   tuneMusicStation,
 } from "../../api/publicRemoteAudio";
 import { t } from "../../i18n";
+import { showValidationHint } from "../../utils/diagnostics";
 import { ListenButton, RadioFace, RadioShell } from "./RadioReceiver";
 
 export function PublicMusicPlayer({
@@ -202,6 +203,10 @@ export function PublicMusicPlayer({
       stop();
       return;
     }
+    if (query.data?.requires_password && !password) {
+      showValidationHint(t("请输入访问密码"));
+      return;
+    }
     setError("");
     session.current.running = true;
     setRunning(true);
@@ -240,13 +245,14 @@ export function PublicMusicPlayer({
       {/* biome-ignore lint/a11y/useMediaCaption: This hidden audio element is driven by the station controls and plays uploaded music. */}
       <audio ref={audioRef} preload="none" hidden />
       {query.data ? (
-        <form className="public-radio-transport" onSubmit={toggle}>
+        <form className="public-radio-transport" noValidate onSubmit={toggle}>
           {query.data.requires_password && !running && (
             <label className="public-radio-password">
               <span>{t("访问密码")}</span>
               <input
                 type="password"
                 required
+                aria-required
                 maxLength={128}
                 autoComplete="current-password"
                 value={password}

@@ -6,7 +6,6 @@ import {
   Button,
   Checkbox,
   Col,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -26,7 +25,9 @@ import {
   testDbConnection,
   updateDbConnection,
 } from "../../../api/admin/dbManager";
+import { Form, rejectInvalidForm } from "../../../components/Form";
 import { t } from "../../../i18n";
+import { reportError } from "../../../utils/diagnostics";
 import { DB_TYPE_LABELS, DEFAULT_PORTS } from "./dbUtils";
 
 type FormValues = {
@@ -150,12 +151,12 @@ export function ConnectionModal({
       message.success(editing ? t("连接已更新") : t("连接已创建"));
       onSaved(connection);
     },
-    onError: (error) => message.error(error.message),
+    onError: (error) => reportError(error.message, error),
   });
 
   const test = useMutation({
     mutationFn: async () => {
-      const values = await form.validateFields();
+      const values = await form.validateFields().catch(rejectInvalidForm);
       return testDbConnection({ ...toParams(values), id: editing?.id });
     },
     onSuccess: (result) =>
@@ -191,7 +192,10 @@ export function ConnectionModal({
               type="primary"
               loading={save.isPending}
               onClick={() =>
-                void form.validateFields().then((values) => save.mutate(values))
+                void form
+                  .validateFields()
+                  .catch(rejectInvalidForm)
+                  .then((values) => save.mutate(values))
               }
             >
               {t("保存")}

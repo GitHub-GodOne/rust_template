@@ -8,7 +8,6 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Drawer,
-  Form,
   Input,
   Modal,
   Popconfirm,
@@ -32,6 +31,7 @@ import {
   runScheduledTask,
   updateScheduledTask,
 } from "../../../api/admin/scheduledTasks";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";

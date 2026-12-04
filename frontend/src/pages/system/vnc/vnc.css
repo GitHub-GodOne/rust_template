@@ -142,9 +142,19 @@
 }
 
 .vnc-window-bar .vnc-target-select {
-	width: 220px;
+	width: clamp(120px, 16vw, 220px);
 	min-width: 0;
 	margin-right: 4px;
+}
+
+.vnc-resolution-field {
+	display: grid;
+	gap: 6px;
+	max-width: 18rem;
+}
+
+.vnc-mobile-controls-drawer .vnc-resolution-field {
+	max-width: none;
 }
 
 .vnc-window-bar .vnc-target-select .ant-select-selector {

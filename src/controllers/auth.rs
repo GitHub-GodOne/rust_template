@@ -658,6 +658,7 @@ pub async fn logout(
     get,
     path = "/api/auth/current",
     tag = "auth",
+    params(("desktop_catalog" = Option<bool>, Query, description = "Include the published native desktop configuration")),
     security(("bearer_auth" = [])),
     responses(
         (status = 200, body = ApiResponse<CurrentResponse>),
@@ -665,7 +666,11 @@ pub async fn logout(
     )
 )]
 #[debug_handler]
-pub async fn current(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiResult<Response> {
+pub async fn current(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+    axum::extract::Query(options): axum::extract::Query<CurrentOptions>,
+) -> ApiResult<Response> {
     let user = users::Model::find_by_pid(&ctx.db, &auth.claims.pid).await?;
     let roles = rbac::load_user_roles(&ctx.db, user.id).await?;
     let permissions = rbac::load_user_permissions(&ctx.db, user.id).await?;
@@ -685,7 +690,7 @@ pub async fn current(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiResul
             .cloned()
     });
 
-    Ok(responses::ok(CurrentResponse::new(
+    let mut response = CurrentResponse::new(
         &user,
         rbac::to_current_roles(roles),
         rbac::permission_codes(permissions),
@@ -695,7 +700,28 @@ pub async fn current(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiResul
         current_department.map(Into::into),
         data_scopes.into_iter().map(Into::into).collect(),
         effective_data_scope.code().to_string(),
-    )))
+    );
+    if options.desktop_catalog {
+        let published = crate::models::system_settings::string_value(
+            &ctx.db,
+            "desktop.catalog.published.v1",
+            "",
+        )
+        .await?;
+        if !published.is_empty() {
+            response.desktop_catalog =
+                Some(serde_json::from_str(&published).map_err(|_| {
+                    ApiError::internal("桌面页面配置格式错误，请联系管理员重新发布")
+                })?);
+        }
+    }
+    Ok(responses::ok(response))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CurrentOptions {
+    #[serde(default)]
+    pub desktop_catalog: bool,
 }
 
 #[utoipa::path(

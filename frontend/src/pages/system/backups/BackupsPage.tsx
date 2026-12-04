@@ -10,7 +10,6 @@ import {
   Alert,
   Descriptions,
   Drawer,
-  Form,
   Input,
   Modal,
   Popconfirm,
@@ -29,16 +28,16 @@ import {
   fetchBackupDestinations,
   fetchBackupRestores,
   fetchBackups,
-  restoreBackup,
 } from "../../../api/admin/backups";
 import { fetchDbConnections } from "../../../api/admin/dbManager";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
 
-const RESTORE_CONFIRM_PHRASE = "RESTORE DATABASE";
+import { BackupRestoreDialog } from "./BackupRestoreDialog";
 
 const statusColor: Record<string, string> = {
   success: "green",
@@ -62,7 +61,10 @@ export function BackupsPage() {
   const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<BackupRecord | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<BackupRecord | null>(null);
-  const [confirmPhrase, setConfirmPhrase] = useState("");
+  const [deliveryBackup, setDeliveryBackup] = useState<BackupRecord | null>(
+    null,
+  );
+  const [deliveryTargets, setDeliveryTargets] = useState<string[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [createConnectionId, setCreateConnectionId] = useState<number>();
   const [createDeliveryTargets, setCreateDeliveryTargets] = useState("");
@@ -92,31 +94,20 @@ export function BackupsPage() {
   const createMutation = useMutation({
     mutationFn: createBackup,
     onSuccess: (backup) => {
-      message.success(t("备份任务已完成：{0}", backup.status));
+      if (backup.status === "success")
+        message.success(t("备份任务已完成：{0}", backup.status));
+      else message.error(backup.error_message || t("备份失败"));
+      setDetail(backup);
       queryClient.invalidateQueries({ queryKey: ["admin-backups"] });
     },
   });
   const deliverMutation = useMutation({
-    mutationFn: deliverBackup,
-    onSuccess: () => {
-      message.success(t("备份推送状态已更新"));
+    mutationFn: ({ id, targets }: { id: number; targets?: string[] }) =>
+      deliverBackup(id, targets),
+    onSuccess: (backup) => {
+      setDeliveryBackup(null);
+      setDetail(backup);
       queryClient.invalidateQueries({ queryKey: ["admin-backups"] });
-    },
-  });
-  const restoreMutation = useMutation({
-    mutationFn: ({
-      id,
-      confirm_phrase,
-    }: {
-      id: number;
-      confirm_phrase: string;
-    }) => restoreBackup(id, { confirm_phrase }),
-    onSuccess: () => {
-      message.success(t("数据库还原已执行"));
-      setRestoreTarget(null);
-      setConfirmPhrase("");
-      queryClient.invalidateQueries({ queryKey: ["admin-backups"] });
-      queryClient.invalidateQueries({ queryKey: ["admin-backup-restores"] });
     },
   });
   const deleteMutation = useMutation({
@@ -126,6 +117,22 @@ export function BackupsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-backups"] });
     },
   });
+
+  const targetOptions = [
+    { value: "telegram", label: t("Telegram（全部目标）") },
+    ...(destinationsQuery.data ?? [])
+      .filter((destination) => destination.enabled)
+      .map((destination) => ({
+        value: `${destination.kind ?? "telegram"}:${destination.id}`,
+        label:
+          destination.kind === "library"
+            ? t("素材库 · {0}", destination.name ?? destination.id)
+            : `${destination.name ?? destination.id} (Telegram)`,
+      })),
+    { value: "wecom", label: "WeCom" },
+    { value: "dingtalk", label: "DingTalk" },
+    { value: "custom", label: t("自定义 Webhook") },
+  ];
 
   const columns: ColumnsType<BackupRecord> = [
     { title: "ID", dataIndex: "id", width: 80 },
@@ -181,7 +188,10 @@ export function BackupsPage() {
             size="small"
             icon={<CloudUploadOutlined />}
             permission="system:backup:deliver"
-            onClick={() => deliverMutation.mutate(record.id)}
+            onClick={() => {
+              setDeliveryTargets([]);
+              setDeliveryBackup(record);
+            }}
           >
             {t("推送")}
           </PermissionButton>
@@ -193,7 +203,6 @@ export function BackupsPage() {
             permission="system:backup:restore"
             onClick={() => {
               setRestoreTarget(record);
-              setConfirmPhrase("");
             }}
           >
             {t("还原")}
@@ -313,19 +322,9 @@ export function BackupsPage() {
               allowClear
               value={createSelectedTargets}
               loading={destinationsQuery.isLoading}
-              placeholder={t("选择已配置的 Telegram 目标")}
-              options={[
-                { value: "telegram", label: t("Telegram（全部目标）") },
-                ...(destinationsQuery.data ?? [])
-                  .filter((destination) => destination.enabled)
-                  .map((destination) => ({
-                    value: `telegram:${destination.id}`,
-                    label: `${destination.name ?? destination.id} (Telegram)`,
-                  })),
-                { value: "wecom", label: "WeCom" },
-                { value: "dingtalk", label: "DingTalk" },
-                { value: "custom", label: t("自定义 Webhook") },
-              ]}
+              placeholder={t("选择素材库或通知渠道")}
+              options={targetOptions}
+              optionFilterProp="label"
               onChange={(values: string[]) => setCreateSelectedTargets(values)}
               style={{ width: "100%", marginBottom: 8 }}
             />
@@ -333,7 +332,7 @@ export function BackupsPage() {
               value={createDeliveryTargets}
               autoSize={{ minRows: 2, maxRows: 4 }}
               placeholder={t(
-                "可选：telegram:目标ID、wecom、dingtalk 或 custom；多个目标用逗号或换行分隔",
+                "可选：library:存储桶ID、telegram:目标ID、wecom、dingtalk 或 custom，多个目标用逗号或换行分隔",
               )}
               onChange={(event) => setCreateDeliveryTargets(event.target.value)}
             />
@@ -434,54 +433,43 @@ export function BackupsPage() {
         )}
       </Drawer>
       <Modal
-        title={t("确认还原数据库")}
-        open={Boolean(restoreTarget)}
-        okText={t("确认还原")}
-        okButtonProps={{
-          danger: true,
-          disabled: confirmPhrase.trim() !== RESTORE_CONFIRM_PHRASE,
-        }}
-        confirmLoading={restoreMutation.isPending}
+        open={Boolean(deliveryBackup)}
+        title={t("推送备份")}
+        okText={t("推送")}
+        confirmLoading={deliverMutation.isPending}
         onCancel={() => {
-          setRestoreTarget(null);
-          setConfirmPhrase("");
+          if (!deliverMutation.isPending) setDeliveryBackup(null);
         }}
         onOk={() => {
-          if (!restoreTarget) {
-            return;
-          }
-          restoreMutation.mutate({
-            id: restoreTarget.id,
-            confirm_phrase: confirmPhrase,
-          });
+          if (deliveryBackup && !deliverMutation.isPending)
+            deliverMutation.mutate({
+              id: deliveryBackup.id,
+              targets: deliveryTargets.length ? deliveryTargets : undefined,
+            });
         }}
       >
-        <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-          <Alert
-            type="warning"
-            showIcon
-            message={t(
-              "该操作会先自动创建安全备份，然后用所选备份覆盖当前数据库。",
-            )}
-          />
-          <Descriptions column={1} size="small" bordered>
-            <Descriptions.Item label={t("备份 ID")}>
-              {restoreTarget?.id ?? "-"}
-            </Descriptions.Item>
-            <Descriptions.Item label={t("文件名")}>
-              {restoreTarget?.filename ?? "-"}
-            </Descriptions.Item>
-            <Descriptions.Item label="SHA-256">
-              {restoreTarget?.sha256 ?? "-"}
-            </Descriptions.Item>
-          </Descriptions>
-          <Input
-            value={confirmPhrase}
-            placeholder={RESTORE_CONFIRM_PHRASE}
-            onChange={(event) => setConfirmPhrase(event.target.value)}
-          />
-        </Space>
+        <Form layout="vertical">
+          <Form.Item label={t("推送目标")}>
+            <Select
+              mode="multiple"
+              allowClear
+              optionFilterProp="label"
+              options={targetOptions}
+              loading={destinationsQuery.isLoading}
+              placeholder={t("留空沿用原推送目标")}
+              value={deliveryTargets}
+              onChange={setDeliveryTargets}
+            />
+          </Form.Item>
+        </Form>
       </Modal>
+      {restoreTarget && (
+        <BackupRestoreDialog
+          key={restoreTarget.id}
+          backup={restoreTarget}
+          onClose={() => setRestoreTarget(null)}
+        />
+      )}
     </CrudPage>
   );
 }

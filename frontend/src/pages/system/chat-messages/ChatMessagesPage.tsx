@@ -12,7 +12,6 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Drawer,
-  Form,
   Input,
   Modal,
   Popconfirm,
@@ -52,10 +51,12 @@ import {
   fetchStorageProfiles,
 } from "../../../api/admin/storage";
 import { downloadUpload, uploadMaterial } from "../../../api/admin/uploads";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
+import { reportError } from "../../../utils/diagnostics";
 import { formatBytes } from "../uploads/uploadTaskManager";
 
 type ChatFormValues = {
@@ -211,7 +212,10 @@ export function ChatMessagesPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-chat-messages"] });
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("保存失败"));
+      reportError(
+        error instanceof Error ? error.message : t("保存失败"),
+        error,
+      );
     },
   });
 
@@ -222,7 +226,10 @@ export function ChatMessagesPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-chat-messages"] });
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("删除失败"));
+      reportError(
+        error instanceof Error ? error.message : t("删除失败"),
+        error,
+      );
     },
   });
 
@@ -233,7 +240,10 @@ export function ChatMessagesPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-chat-messages"] });
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("标记失败"));
+      reportError(
+        error instanceof Error ? error.message : t("标记失败"),
+        error,
+      );
     },
   });
 
@@ -248,7 +258,10 @@ export function ChatMessagesPage() {
       });
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("复制失败"));
+      reportError(
+        error instanceof Error ? error.message : t("复制失败"),
+        error,
+      );
     },
   });
 
@@ -274,7 +287,10 @@ export function ChatMessagesPage() {
       triggerDownload(blob, filename);
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("下载失败"));
+      reportError(
+        error instanceof Error ? error.message : t("下载失败"),
+        error,
+      );
     },
   });
 
@@ -327,7 +343,10 @@ export function ChatMessagesPage() {
         .catch((error) => {
           setUploadingName(undefined);
           setUploadPercent(0);
-          message.error(error instanceof Error ? error.message : t("上传失败"));
+          reportError(
+            error instanceof Error ? error.message : t("上传失败"),
+            error,
+          );
           onError?.(error as Error);
         });
     },
@@ -364,7 +383,10 @@ export function ChatMessagesPage() {
       });
       setModalOpen(true);
     } catch (error) {
-      message.error(error instanceof Error ? error.message : t("加载失败"));
+      reportError(
+        error instanceof Error ? error.message : t("加载失败"),
+        error,
+      );
     }
   };
 
@@ -546,6 +568,8 @@ export function ChatMessagesPage() {
         destroyOnHidden
       >
         <Form<ChatFormValues>
+          catalogPage="chat-messages"
+          operation={editing ? "Update" : "Create"}
           form={form}
           layout="vertical"
           initialValues={{ status: "draft" }}

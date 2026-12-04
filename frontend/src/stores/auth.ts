@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { CatalogPage } from "../app/formRequirements";
 import type { AdminMenuItem, PermissionCode } from "../app/menu";
 import { tData } from "../i18n";
 
@@ -46,6 +47,8 @@ export type AuthDataScope = {
 };
 
 type AuthState = {
+  catalogPages: Record<string, CatalogPage>;
+  transactionCodes: Record<string, string>;
   accessToken: string | null;
   refreshToken: string | null;
   user: AuthUser | null;
@@ -64,6 +67,7 @@ type AuthState = {
   }) => void;
   setTokens: (payload: { token: string; refreshToken: string }) => void;
   setSession: (payload: {
+    desktopCatalog?: { pages: CatalogPage[] };
     user: AuthUser;
     roles: AuthRole[];
     permissions: PermissionCode[];
@@ -100,6 +104,8 @@ function readStoredUser() {
 }
 
 export const useAuthStore = create<AuthState>((set, get) => ({
+  catalogPages: {},
+  transactionCodes: {},
   accessToken: localStorage.getItem(tokenKey),
   refreshToken: localStorage.getItem(refreshTokenKey),
   user: readStoredUser(),
@@ -127,6 +133,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ user });
   },
   setSession: ({
+    desktopCatalog,
     user,
     roles,
     permissions,
@@ -142,6 +149,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       user,
       roles,
       permissions,
+      catalogPages: Object.fromEntries(
+        (desktopCatalog?.pages ?? []).map((page) => [page.key, page]),
+      ),
+      transactionCodes: Object.fromEntries(
+        (desktopCatalog?.pages ?? []).flatMap((p) =>
+          p.transaction_code && /^\d{6}$/.test(p.transaction_code)
+            ? [[p.key, p.transaction_code]]
+            : [],
+        ),
+      ),
       menus: translateMenus(menus),
       tenant,
       departments,
@@ -156,6 +173,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     localStorage.removeItem(refreshTokenKey);
     localStorage.removeItem(userKey);
     set({
+      transactionCodes: {},
+      catalogPages: {},
       accessToken: null,
       refreshToken: null,
       user: null,

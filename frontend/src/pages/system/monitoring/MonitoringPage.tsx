@@ -16,7 +16,6 @@ import {
   Col,
   Descriptions,
   Empty,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -51,6 +50,7 @@ import {
   fetchRateLimitRules,
   updateRateLimitRule,
 } from "../../../api/admin/rateLimits";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";

@@ -8,7 +8,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Card,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -44,6 +43,7 @@ import {
   fetchSettings,
   updateSetting,
 } from "../../../api/admin/settings";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";

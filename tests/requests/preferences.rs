@@ -131,3 +131,46 @@ async fn ssh_quick_commands_are_saved_per_user() {
     })
     .await;
 }
+
+#[tokio::test]
+#[serial]
+async fn home_transactions_are_isolated_and_lookup_respects_department_access() {
+    use serde_json::{json, Value};
+    const HOME: &str = "/api/user/preferences/home_transactions";
+    const LOOKUP: &str = "/api/admin/departments/lookup";
+    request::<App, _, _>(|request, ctx| async move {
+        seed::<App>(&ctx).await.unwrap();
+        assert_eq!(request.get(HOME).await.status_code(), 401);
+        assert_eq!(request.get(LOOKUP).await.status_code(), 401);
+        let admin = admin_token(&request).await;
+        let other = prepare_data::init_user_login(&request, &ctx).await;
+        for (token, menus) in [(&admin, json!(["users", "roles"])), (&other.token, json!(["files"]))] {
+            let (k, v) = prepare_data::auth_header(token);
+            let before = request.get(HOME).add_header(k.clone(), v.clone()).await;
+            assert!(before.json::<Value>()["data"]["value"].is_null());
+            let save = request.put(HOME).add_header(k.clone(), v.clone()).json(&json!({"value":{"menus":menus}})).await;
+            assert_eq!(save.status_code(), 200, "{}", save.text());
+            let loaded = request.get(HOME).add_header(k, v).await;
+            assert_eq!(loaded.json::<Value>()["data"]["value"]["menus"], menus);
+        }
+        let (k,v) = prepare_data::auth_header(&other.token);
+        assert_eq!(request.delete(HOME).add_header(k.clone(),v.clone()).await.status_code(), 200);
+        let other_list = request.get("/api/admin/departments").add_header(k.clone(),v.clone()).await;
+        let other_lookup = request.get(LOOKUP).add_header(k,v).await;
+        assert_eq!(other_lookup.status_code(), other_list.status_code());
+        if other_list.status_code().is_success() {
+            assert_eq!(other_lookup.json::<Value>()["data"]["items"], other_list.json::<Value>()["data"]["items"]);
+        }
+        let (k,v) = prepare_data::auth_header(&admin);
+        let invalid = request.put(HOME).add_header(k.clone(),v.clone()).json(&json!({"value":{"menus":["users","users"]}})).await;
+        assert_eq!(invalid.status_code(),400);
+        let saved = request.get(HOME).add_header(k.clone(),v.clone()).await;
+        assert_eq!(saved.json::<Value>()["data"]["value"]["menus"],json!(["users","roles"]));
+        let list = request.get("/api/admin/departments").add_header(k.clone(),v.clone()).await;
+        let lookup = request.get(LOOKUP).add_header(k,v).await;
+        assert_eq!(lookup.status_code(), 200, "{}", lookup.text());
+        let lookup = lookup.json::<Value>();
+        assert_eq!(lookup["data"]["items"], list.json::<Value>()["data"]["items"]);
+        assert_eq!(lookup["data"]["writeback"], json!([{"source":"id","target":"department_id"},{"source":"name","target":"department_name"}]));
+    }).await;
+}

@@ -5,6 +5,7 @@ import {
   DeleteOutlined,
   DesktopOutlined,
   DisconnectOutlined,
+  ExpandOutlined,
   FontSizeOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
@@ -16,7 +17,7 @@ import {
   SnippetsOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
-import RFB from "@novnc/novnc";
+import type RFB from "@novnc/novnc";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -26,6 +27,7 @@ import {
   Input,
   Modal,
   Popconfirm,
+  Popover,
   Select,
   Space,
   Tooltip,
@@ -46,10 +48,13 @@ import {
   saveVncCredentials,
 } from "../../../api/admin/vnc";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { reportError, showValidationHint } from "../../../utils/diagnostics";
 import "./vnc.css";
 import { t } from "../../../i18n";
 import { createClientId } from "../../../utils/clientId";
 import { RemoteKeyboardInput } from "./RemoteKeyboardInput";
+import { RemoteResolutionSelect, useResolutionPreference } from "./RemoteResolutionSelect";
+import { VncConnection } from "./VncConnection";
 import {
   RemoteClipboardDrawer,
   TrackpadCursor,
@@ -85,6 +90,7 @@ type VncSession = {
   targetName?: string;
   status: VncStatus;
   errorMessage?: string;
+  desktopSize?: string;
 };
 
 type VncCredentialRequest = {
@@ -139,6 +145,7 @@ const vncActiveSessionStorageKey = "gpt-images-admin-vnc-active-session";
 const vncTrackpadStorageKey = "gpt-images-admin-vnc-trackpad";
 const vncLocalPointerStorageKey = "gpt-images-admin-vnc-local-pointer";
 const vncQuickBarStorageKey = "gpt-images-admin-vnc-quickbar";
+const vncResolutionStorageKey = "gpt-images-admin-vnc-resolution";
 
 const insecureVncContextMessage = t(
   "VNC 需要 HTTPS 安全环境，请使用 HTTPS 域名访问，或在服务器本机通过 localhost 打开",
@@ -364,6 +371,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   const [credentialTarget, setCredentialTarget] = useState("");
   const [rememberCredentials, setRememberCredentials] = useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
+  const [resolution, changeResolution] = useResolutionPreference(vncResolutionStorageKey, () => "auto");
   const [viewerExpanded, setViewerExpanded] = useState(false);
   const [trackpad, setTrackpad] = useState(() =>
     storedFlag(vncTrackpadStorageKey, prefersTrackpad),
@@ -503,6 +511,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
       updateSession(session.id, {
         status: "connecting",
         errorMessage: undefined,
+        desktopSize: undefined,
       });
       try {
         requireSecureVncContext();
@@ -517,7 +526,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
         const hasTicketCredentials = Object.values(ticketCredentials).some(
           (value) => Boolean(value),
         );
-        const rfb = new RFB(
+        const rfb = new VncConnection(
           host,
           buildVncSessionWebSocketUrl(session.serverSessionId, ticket.ticket),
           {
@@ -525,7 +534,12 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
           },
         );
         rfb.scaleViewport = true;
-        rfb.resizeSession = true;
+        rfb.setResolution(resolution);
+        rfb.onDesktopSize = (width, height) => {
+          if (runtimesRef.current.get(session.id)?.rfb === rfb) {
+            updateSession(session.id, { desktopSize: `${width} × ${height}` });
+          }
+        };
         rfb.showDotCursor = true;
         rfb.background = "#0b1020";
         rfb.addEventListener("clipboard", (event: Event) => {
@@ -556,15 +570,17 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                 message.success(t("VNC 登录凭据已保存"));
               })
               .catch((error: unknown) => {
-                message.warning(
+                reportError(
                   error instanceof Error
                     ? error.message
                     : t("VNC 凭据保存失败"),
+                  error,
                 );
               });
           }
         });
         rfb.addEventListener("disconnect", (event: Event) => {
+          if (runtimesRef.current.get(session.id)?.rfb !== rfb) return;
           const detail = (event as CustomEvent<{ clean?: boolean }>).detail;
           updateSession(session.id, {
             status: detail?.clean ? "disconnected" : "error",
@@ -630,7 +646,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
             status: "error",
             errorMessage: securityFailureMessage,
           });
-          message.error(securityFailureMessage);
+          reportError(securityFailureMessage);
         });
         const runtime = runtimesRef.current.get(session.id) ?? {
           rfb: null,
@@ -654,11 +670,11 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
         if (staleSession) {
           return "stale";
         }
-        message.error(reason);
+        reportError(reason, error);
         return "failed";
       }
     },
-    [disconnectRuntime, queryClient, updateSession, waitForHost],
+    [disconnectRuntime, queryClient, resolution, updateSession, waitForHost],
   );
 
   const createSessionMutation = useMutation({
@@ -693,8 +709,9 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
       await attachSession(nextSession);
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("创建 VNC 会话失败"),
+        error,
       );
     },
   });
@@ -713,8 +730,9 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
       message.success(t("已清除当前 VNC 目标的保存凭据"));
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("清除 VNC 凭据失败"),
+        error,
       );
     },
   });
@@ -904,17 +922,20 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
     const needsUsername = credentialRequest.types.includes("username");
     const needsPassword = credentialRequest.types.includes("password");
     const needsTarget = credentialRequest.types.includes("target");
-    if (
-      (needsUsername && !credentialUsername.trim()) ||
-      (needsPassword && !credentialPassword) ||
-      (needsTarget && !credentialTarget.trim())
-    ) {
-      message.warning(t("请填写 VNC 要求的登录凭据"));
+    const missing = [
+      needsUsername && !credentialUsername.trim() && t("用户名"),
+      needsPassword && !credentialPassword && t("VNC 密码"),
+      needsTarget && !credentialTarget.trim() && t("目标"),
+    ].filter(Boolean);
+    if (missing.length) {
+      showValidationHint(
+        [t("请填写 VNC 要求的登录凭据"), ...missing].join("\n"),
+      );
       return;
     }
     const rfb = runtimesRef.current.get(credentialRequest.sessionId)?.rfb;
     if (!rfb) {
-      message.error(t("VNC 连接已经断开，请重新连接"));
+      reportError(t("VNC 连接已经断开，请重新连接"));
       closeCredentialPrompt();
       return;
     }
@@ -1111,6 +1132,19 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
     );
   };
   const activeConnected = activeSession?.status === "connected";
+  const actualResolution = activeConnected && activeSession.desktopSize
+    ? t("当前远端分辨率：{0}", activeSession.desktopSize)
+    : undefined;
+  const resolutionField = (
+    <div className="vnc-resolution-field">
+      <Typography.Text strong>{t("远程分辨率")}</Typography.Text>
+      <RemoteResolutionSelect value={resolution} onChange={changeResolution} />
+      <Typography.Text type="secondary">
+        {t("连接或重连时应用。若 VNC 服务端不支持调整，将保留远端当前分辨率。")}
+      </Typography.Text>
+      {actualResolution && <Typography.Text>{actualResolution}</Typography.Text>}
+    </div>
+  );
 
   return (
     <div ref={pageRef} className="vnc-page">
@@ -1239,6 +1273,11 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                   loading={targetsQuery.isLoading}
                   onChange={setSelectedTargetKey}
                 />
+                <Popover trigger="click" placement="bottomRight" content={resolutionField}>
+                  <Button type="text" size="small" icon={<ExpandOutlined />} aria-label={t("远程分辨率")}>
+                    {t("分辨率")}
+                  </Button>
+                </Popover>
                 <Tooltip
                   title={activeConnected ? t("重新连接") : t("连接当前标签")}
                 >
@@ -1425,6 +1464,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                   />
                   {statusLabel(activeSession.status)}
                 </span>
+                {actualResolution && <span className="vnc-statusbar-item">{actualResolution}</span>}
                 {activeSession.errorMessage ? (
                   <span className="vnc-statusbar-item is-error">
                     {activeSession.errorMessage}
@@ -1462,6 +1502,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
             loading={targetsQuery.isLoading}
             onChange={setSelectedTargetKey}
           />
+          {resolutionField}
           <div className="vnc-mobile-control-grid">
             <Button
               type="primary"
@@ -1595,6 +1636,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
               data-1p-ignore="true"
               data-lpignore="true"
               placeholder={t("用户名")}
+              aria-required
               value={credentialUsername}
               onChange={(event) => setCredentialUsername(event.target.value)}
               onPressEnter={submitCredentials}
@@ -1608,6 +1650,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
               data-1p-ignore="true"
               data-lpignore="true"
               placeholder={t("VNC 密码")}
+              aria-required
               value={credentialPassword}
               onChange={(event) => setCredentialPassword(event.target.value)}
               onPressEnter={submitCredentials}
@@ -1616,6 +1659,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
           {credentialRequest?.types.includes("target") ? (
             <Input
               placeholder={t("目标")}
+              aria-required
               value={credentialTarget}
               onChange={(event) => setCredentialTarget(event.target.value)}
               onPressEnter={submitCredentials}

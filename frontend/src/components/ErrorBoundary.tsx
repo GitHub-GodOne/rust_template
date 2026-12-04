@@ -1,5 +1,6 @@
 import { Button, Result } from "antd";
 import { Component, type ReactNode } from "react";
+import { reportError } from "../utils/diagnostics";
 import { t } from "../i18n";
 
 export class ErrorBoundary extends Component<
@@ -11,6 +12,8 @@ export class ErrorBoundary extends Component<
   static getDerivedStateFromError() {
     return { failed: true };
   }
+
+  componentDidCatch(error: Error) { reportError(error); }
 
   render() {
     if (this.state.failed) {

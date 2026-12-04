@@ -1,3 +1,4 @@
+import { reportError } from "../../../utils/diagnostics";
 import { SearchOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -67,7 +68,7 @@ export function AuditRulesDrawer({
       message.success(t("日志记录设置已保存"));
     },
     onError: (error) =>
-      message.error(error instanceof Error ? error.message : t("保存失败")),
+      reportError(error instanceof Error ? error.message : t("保存失败"), error),
   });
 
   const features = settingsQuery.data?.features ?? [];

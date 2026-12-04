@@ -10,6 +10,7 @@ import {
 } from "../../api/publicRemoteAudio";
 import { t } from "../../i18n";
 import { useRemoteAudioStore } from "../../stores/remoteAudio";
+import { showValidationHint } from "../../utils/diagnostics";
 import { PublicMusicPlayer } from "./PublicMusicRadio";
 import { ListenButton, RadioFace, RadioShell } from "./RadioReceiver";
 import { usePublicRecording } from "./usePublicRecording";
@@ -146,6 +147,7 @@ function RadioPlayer({
     }
     if (station.requires_password && !password.trim()) {
       setMissingPassword(true);
+      showValidationHint(t("请输入访问密码"));
       passwordField.current?.focus();
       return;
     }
@@ -185,6 +187,7 @@ function RadioPlayer({
           <label className="public-radio-password">
             <span>{t("访问密码")}</span>
             <input
+              aria-required
               ref={passwordField}
               type="password"
               maxLength={128}

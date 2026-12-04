@@ -4,7 +4,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 use loco_rs::prelude::*;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set};
+use sea_orm::{sea_query::OnConflict, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -14,7 +14,8 @@ use crate::{
 };
 
 /// Keys clients may store; extend when a new preference is introduced.
-const ALLOWED_KEYS: &[&str] = &["dock", "ssh_commands"];
+use crate::views::home_transactions::{self, HomeTransactions};
+const ALLOWED_KEYS: &[&str] = &["dock", "ssh_commands", home_transactions::KEY];
 const MAX_VALUE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -113,24 +114,34 @@ pub async fn save(
     if value.len() > MAX_VALUE_BYTES {
         return Err(ApiError::bad_request("preference value is too large"));
     }
+    if key == home_transactions::KEY
+        && !serde_json::from_value::<HomeTransactions>(params.value).is_ok_and(|pref| pref.valid())
+    {
+        return Err(ApiError::bad_request(
+            "常用交易需要不重复的菜单编码列表 menus",
+        ));
+    }
     let user = current_user(&ctx, &auth).await?;
-    let saved = match find(&ctx, user.id, &key).await? {
-        Some(existing) => {
-            let mut active = existing.into_active_model();
-            active.value = Set(value);
-            active.update(&ctx.db).await?
-        }
-        None => {
-            user_preferences::ActiveModel {
-                user_id: Set(user.id),
-                pref_key: Set(key.clone()),
-                value: Set(value),
-                ..Default::default()
-            }
-            .insert(&ctx.db)
-            .await?
-        }
-    };
+    let saved = user_preferences::Entity::insert(user_preferences::ActiveModel {
+        user_id: Set(user.id),
+        pref_key: Set(key.clone()),
+        value: Set(value),
+        updated_at: Set(chrono::Utc::now().into()),
+        ..Default::default()
+    })
+    .on_conflict(
+        OnConflict::columns([
+            user_preferences::Column::UserId,
+            user_preferences::Column::PrefKey,
+        ])
+        .update_columns([
+            user_preferences::Column::Value,
+            user_preferences::Column::UpdatedAt,
+        ])
+        .to_owned(),
+    )
+    .exec_with_returning(&ctx.db)
+    .await?;
     Ok(responses::ok(record(&key, Some(saved))))
 }
 

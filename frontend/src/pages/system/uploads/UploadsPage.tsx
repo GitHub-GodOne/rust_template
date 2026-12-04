@@ -29,7 +29,6 @@ import {
   Drawer,
   Dropdown,
   Empty,
-  Form,
   Input,
   Modal,
   Pagination,
@@ -79,9 +78,9 @@ import {
   updateUploadContent,
   uploadMaterial,
 } from "../../../api/admin/uploads";
+import { Form } from "../../../components/Form";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { FinderItems } from "../../../components/admin/finder/FinderItems";
-import { FinderUploadArea } from "../../../components/admin/finder/FinderUploadArea";
 import {
   FinderProgress,
   FinderShell,
@@ -89,6 +88,7 @@ import {
   FinderSidebarSection,
   FinderTree,
 } from "../../../components/admin/finder/FinderShell";
+import { FinderUploadArea } from "../../../components/admin/finder/FinderUploadArea";
 import {
   type FinderItem,
   finderKindOf,
@@ -101,6 +101,7 @@ import {
 import { useFinderUpload } from "../../../components/admin/finder/useFinderUpload";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 import { decodeTextBlob } from "../../../utils/textEncoding";
 import {
   type ChunkUploadStage,
@@ -477,8 +478,9 @@ export function UploadsPage() {
       })
       .catch((error) => {
         if (!cancelled) {
-          message.error(
+          reportError(
             error instanceof Error ? error.message : t("目录树加载失败"),
+            error,
           );
         }
       });
@@ -537,8 +539,9 @@ export function UploadsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("文本内容保存失败"),
+        error,
       );
     },
   });
@@ -562,8 +565,9 @@ export function UploadsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-uploads"] });
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("访问设置保存失败"),
+        error,
       );
     },
   });
@@ -591,7 +595,10 @@ export function UploadsPage() {
         object_key: object.key,
         original_name: object.name,
         mime_type: object.mime_type,
-        visibility: selectedProfile?.provider !== "local" && object.url ? "public" : "private",
+        visibility:
+          selectedProfile?.provider !== "local" && object.url
+            ? "public"
+            : "private",
       }),
     onSuccess: () => {
       message.success(t("外部对象已入库"));
@@ -599,8 +606,9 @@ export function UploadsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("外部对象入库失败"),
+        error,
       );
     },
   });
@@ -619,7 +627,10 @@ export function UploadsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("批量入库失败"));
+      reportError(
+        error instanceof Error ? error.message : t("批量入库失败"),
+        error,
+      );
     },
   });
   const createFolderMutation = useMutation({
@@ -641,8 +652,9 @@ export function UploadsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("创建文件夹失败"),
+        error,
       );
     },
   });
@@ -667,7 +679,10 @@ export function UploadsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
     },
     onError: (error) => {
-      message.error(error instanceof Error ? error.message : t("创建文件失败"));
+      reportError(
+        error instanceof Error ? error.message : t("创建文件失败"),
+        error,
+      );
     },
   });
   const renameMutation = useMutation({
@@ -684,8 +699,9 @@ export function UploadsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
     },
     onError: (error) => {
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("文件重命名失败"),
+        error,
       );
     },
   });
@@ -704,24 +720,38 @@ export function UploadsPage() {
       if (uploadMode === "chunk" && file.size > 0) {
         let stage: ChunkUploadStage = "preparing";
         let failure: unknown;
-        const outcome = await uploadTaskManager.startChunkUpload(file, undefined, {
-          onStageChange: (value) => { stage = value; },
-          onProgress: (percent) => update({ percent, stage: UPLOAD_STAGE_LABELS[stage] }),
-          onError: (error) => { failure = error; },
-        });
+        const outcome = await uploadTaskManager.startChunkUpload(
+          file,
+          undefined,
+          {
+            onStageChange: (value) => {
+              stage = value;
+            },
+            onProgress: (percent) =>
+              update({ percent, stage: UPLOAD_STAGE_LABELS[stage] }),
+            onError: (error) => {
+              failure = error;
+            },
+          },
+        );
         if (outcome === "paused") return "paused";
         if (outcome === "failed") throw failure ?? new Error(t("分片上传失败"));
       } else {
         await uploadMaterial(file, {
-          storage_profile_id: profileId, storage_bucket_id: bucketId, prefix: prefix ?? "",
-          visibility: uploadVisibility, onUploadProgress: (percent) => update({ percent }),
+          storage_profile_id: profileId,
+          storage_bucket_id: bucketId,
+          prefix: prefix ?? "",
+          visibility: uploadVisibility,
+          onUploadProgress: (percent) => update({ percent }),
         });
       }
       return undefined;
     },
     () => {
       void queryClient.invalidateQueries({ queryKey: ["admin-uploads"] });
-      void queryClient.invalidateQueries({ queryKey: ["admin-upload-browser"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["admin-upload-browser"],
+      });
     },
   );
 
@@ -766,9 +796,13 @@ export function UploadsPage() {
     setPreviewError(undefined);
     setPreviewLoading(true);
     try {
-      const blob = record.status === "external" && record.storage_bucket_id
-        ? await readLocalUploadObject(record.storage_bucket_id, record.object_key)
-        : await previewUpload(record.id);
+      const blob =
+        record.status === "external" && record.storage_bucket_id
+          ? await readLocalUploadObject(
+              record.storage_bucket_id,
+              record.object_key,
+            )
+          : await previewUpload(record.id);
       if (previewRequestId.current !== requestId) return;
       if (isTextUpload(record) || blob.type.startsWith("text/")) {
         const text = await decodeTextBlob(blob);
@@ -781,7 +815,7 @@ export function UploadsPage() {
       const reason =
         error instanceof Error ? error.message : t("素材预览加载失败");
       setPreviewError(reason);
-      message.error(reason);
+      reportError(reason, error);
     } finally {
       if (previewRequestId.current === requestId) setPreviewLoading(false);
     }
@@ -846,8 +880,9 @@ export function UploadsPage() {
         return;
       }
       setContentEditing(null);
-      message.error(
+      reportError(
         error instanceof Error ? error.message : t("文本内容加载失败"),
+        error,
       );
     } finally {
       if (editorRequestId.current === requestId) {
@@ -858,11 +893,11 @@ export function UploadsPage() {
 
   const saveContent = () => {
     if (!contentEditing) {
-      message.error(t("请选择要编辑的文本素材"));
+      reportError(t("请选择要编辑的文本素材"));
       return;
     }
     if (editorOverLimit) {
-      message.error(t("文件超过 1 MiB，无法保存"));
+      reportError(t("文件超过 1 MiB，无法保存"));
       return;
     }
     updateContentMutation.mutate({
@@ -916,7 +951,7 @@ export function UploadsPage() {
       await navigator.clipboard.writeText(link);
       message.success(t("公开链接已复制"));
     } catch {
-      message.error(t("复制失败，请检查浏览器权限"));
+      reportError(t("复制失败，请检查浏览器权限"));
     }
   };
 
@@ -932,9 +967,18 @@ export function UploadsPage() {
   const downloadRecord = (record: UploadRecord) => {
     if (record.status === "external") {
       if (record.storage === "local" && record.storage_bucket_id) {
-        void readLocalUploadObject(record.storage_bucket_id, record.object_key, true)
+        void readLocalUploadObject(
+          record.storage_bucket_id,
+          record.object_key,
+          true,
+        )
           .then((blob) => saveDownload(blob, record.original_name))
-          .catch((error) => message.error(error instanceof Error ? error.message : t("下载失败")));
+          .catch((error) =>
+            reportError(
+              error instanceof Error ? error.message : t("下载失败"),
+              error,
+            ),
+          );
         return;
       }
       const link = publicLink(record);
@@ -972,7 +1016,10 @@ export function UploadsPage() {
     sha256: "-",
     category: t("外部对象"),
     tags: null,
-    visibility: selectedProfile?.provider !== "local" && object.url ? "public" : "private",
+    visibility:
+      selectedProfile?.provider !== "local" && object.url
+        ? "public"
+        : "private",
     status: "external",
     uploader_id: null,
     created_at: object.updated_at ?? "-",
@@ -1110,25 +1157,31 @@ export function UploadsPage() {
   const externalMenuItems = (object: ExternalObjectRow) => {
     const record = externalObjectRecord(object);
     const items: MenuProps["items"] = [
-      record.storage !== "local" || hasPermission("system:upload:download") ? {
-        key: "open-preview",
-        icon: <EyeOutlined />,
-        label: t("预览"),
-        onClick: () => openExternalPreview(object),
-      } : null,
+      record.storage !== "local" || hasPermission("system:upload:download")
+        ? {
+            key: "open-preview",
+            icon: <EyeOutlined />,
+            label: t("预览"),
+            onClick: () => openExternalPreview(object),
+          }
+        : null,
       { type: "divider" },
-      record.storage === "local" ? null : {
-        key: "copy-link",
-        icon: <LinkOutlined />,
-        label: t("复制链接"),
-        onClick: () => copyLink(record),
-      },
-      record.storage !== "local" || hasPermission("system:upload:download") ? {
-        key: "download",
-        icon: <CloudDownloadOutlined />,
-        label: t("下载"),
-        onClick: () => downloadRecord(record),
-      } : null,
+      record.storage === "local"
+        ? null
+        : {
+            key: "copy-link",
+            icon: <LinkOutlined />,
+            label: t("复制链接"),
+            onClick: () => copyLink(record),
+          },
+      record.storage !== "local" || hasPermission("system:upload:download")
+        ? {
+            key: "download",
+            icon: <CloudDownloadOutlined />,
+            label: t("下载"),
+            onClick: () => downloadRecord(record),
+          }
+        : null,
       hasPermission("system:upload:create")
         ? {
             key: "import",
@@ -1765,12 +1818,15 @@ export function UploadsPage() {
         footer={
           previewing ? (
             <Space wrap className="material-preview-actions">
-              {(previewing.status !== "external" || previewing.storage !== "local") && <Button
-                icon={<LinkOutlined />}
-                onClick={() => copyLink(previewing)}
-              >
-                {t("复制公开链接")}
-              </Button>}
+              {(previewing.status !== "external" ||
+                previewing.storage !== "local") && (
+                <Button
+                  icon={<LinkOutlined />}
+                  onClick={() => copyLink(previewing)}
+                >
+                  {t("复制公开链接")}
+                </Button>
+              )}
               <PermissionButton
                 icon={<CloudDownloadOutlined />}
                 permission="system:upload:download"
@@ -1779,7 +1835,8 @@ export function UploadsPage() {
               >
                 {t("下载")}
               </PermissionButton>
-              {previewing.status !== "external" && isEditableTextUpload(previewing) ? (
+              {previewing.status !== "external" &&
+              isEditableTextUpload(previewing) ? (
                 <PermissionButton
                   icon={<FileTextOutlined />}
                   permission="system:upload:update"

@@ -11,7 +11,6 @@ import {
 import {
   Alert,
   Button,
-  Form,
   Input,
   InputNumber,
   Select,
@@ -30,8 +29,10 @@ import {
   getSetupStatus,
   testSetupDatabase,
 } from "../../api/setup";
+import { Form, rejectInvalidForm } from "../../components/Form";
 import { LanguageSwitch } from "../../components/LanguageSwitch";
 import { t } from "../../i18n";
+import { reportError } from "../../utils/diagnostics";
 
 type SetupFormValues = {
   engine: "postgres";
@@ -124,7 +125,9 @@ export function SetupPage() {
         "database",
         "ssl_mode",
       ] as const;
-      const databaseValues = await form.validateFields([...fieldNames]);
+      const databaseValues = await form
+        .validateFields([...fieldNames])
+        .catch(rejectInvalidForm);
       const database = databaseFromValues(databaseValues as SetupFormValues);
       const result = await testSetupDatabase(database);
       setTestResult(result);
@@ -133,6 +136,7 @@ export function SetupPage() {
     } catch (error) {
       if (error instanceof Error) {
         setTestError(error.message);
+        reportError(error);
       }
     } finally {
       setTesting(false);
@@ -155,12 +159,14 @@ export function SetupPage() {
     }
     setInstalling(true);
     try {
-      const formValues = await form.validateFields([
-        "admin_name",
-        "admin_email",
-        "admin_password",
-        "confirm_password",
-      ]);
+      const formValues = await form
+        .validateFields([
+          "admin_name",
+          "admin_email",
+          "admin_password",
+          "confirm_password",
+        ])
+        .catch(rejectInvalidForm);
       const result = await completeSetup({
         database: testedDatabase,
         admin: {
@@ -173,7 +179,10 @@ export function SetupPage() {
       setActiveStep(2);
       await waitForApplication();
     } catch (error) {
-      message.error(error instanceof Error ? error.message : t("安装失败"));
+      reportError(
+        error instanceof Error ? error.message : t("安装失败"),
+        error,
+      );
     } finally {
       setInstalling(false);
     }

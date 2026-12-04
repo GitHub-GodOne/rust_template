@@ -1,3 +1,4 @@
+import { reportError } from "../utils/diagnostics";
 import {
   CheckOutlined,
   DownOutlined,
@@ -159,7 +160,7 @@ export function AdminDock() {
       await saveDock(withPageRule(config, location.pathname, patch));
       message.success(done);
     } catch (error) {
-      message.error(error instanceof Error ? error.message : t("保存失败"));
+      reportError(error instanceof Error ? error.message : t("保存失败"), error);
     }
   };
   const check = (active: boolean) =>

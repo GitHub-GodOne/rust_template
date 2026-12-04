@@ -10,7 +10,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Button,
-  Form,
   Input,
   Modal,
   Popconfirm,
@@ -31,12 +30,14 @@ import {
   fetchApiKeys,
   updateApiKey,
 } from "../../../api/admin/apiKeys";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
 import { t } from "../../../i18n";
+import { reportError } from "../../../utils/diagnostics";
 
 function normalizeEmpty(value?: string | null) {
   return value?.trim() ? value.trim() : null;
@@ -122,7 +123,7 @@ export function ApiKeysPage() {
       }
     },
     onError: (error) => {
-      message.error(error.message || t("API 授权保存失败"));
+      reportError(error.message || t("API 授权保存失败"), error);
     },
   });
 
@@ -133,7 +134,7 @@ export function ApiKeysPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-api-keys"] });
     },
     onError: (error) => {
-      message.error(error.message || t("API 授权删除失败"));
+      reportError(error.message || t("API 授权删除失败"), error);
     },
   });
 
@@ -142,7 +143,7 @@ export function ApiKeysPage() {
       await navigator.clipboard.writeText(value);
       message.success(success);
     } catch {
-      message.error(t("复制失败，请检查浏览器剪贴板权限"));
+      reportError(t("复制失败，请检查浏览器剪贴板权限"));
     }
   };
 

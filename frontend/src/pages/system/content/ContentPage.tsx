@@ -8,8 +8,6 @@ import {
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  DatePicker,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -22,29 +20,29 @@ import {
   message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import dayjs from "dayjs";
 import { useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   type ContentArticleRecord,
   type ContentCategoryRecord,
-  type SaveContentArticleParams,
   type SaveContentCategoryParams,
   archiveContentArticle,
-  createContentArticle,
   createContentCategory,
   deleteContentArticle,
   deleteContentCategory,
   fetchContentArticles,
   fetchContentCategories,
   publishContentArticle,
-  updateContentArticle,
   updateContentCategory,
 } from "../../../api/admin/content";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
+import { BlogAppearanceTab } from "./BlogAppearanceTab";
+import { BlogCommentsTab } from "./BlogCommentsTab";
 
 const statusOptions = [
   { value: "draft", label: t("草稿") },
@@ -58,12 +56,13 @@ const statusLabels: Record<string, { label: string; color: string }> = {
   archived: { label: t("已归档"), color: "orange" },
 };
 
-type ArticleFormValues = Omit<SaveContentArticleParams, "published_at"> & {
-  published_at?: dayjs.Dayjs | null;
-};
-
 export function ContentPage() {
-  const [activeTab, setActiveTab] = useState("categories");
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab");
+  const activeTab =
+    tab && ["articles", "appearance", "comments"].includes(tab)
+      ? tab
+      : "categories";
 
   return (
     <CrudPage
@@ -74,7 +73,7 @@ export function ContentPage() {
     >
       <Tabs
         activeKey={activeTab}
-        onChange={setActiveTab}
+        onChange={(tab) => setParams({ tab }, { replace: true })}
         items={[
           {
             key: "categories",
@@ -86,6 +85,12 @@ export function ContentPage() {
             label: t("文章管理"),
             children: <ContentArticlesTab />,
           },
+          {
+            key: "appearance",
+            label: t("博客外观"),
+            children: <BlogAppearanceTab />,
+          },
+          { key: "comments", label: t("评论"), children: <BlogCommentsTab /> },
         ]}
       />
     </CrudPage>
@@ -290,9 +295,7 @@ function ContentArticlesTab() {
   const [categoryId, setCategoryId] = useState<number>();
   const [status, setStatus] = useState<string>();
   const [isFeatured, setIsFeatured] = useState<boolean>();
-  const [editing, setEditing] = useState<ContentArticleRecord | null>(null);
-  const [formOpen, setFormOpen] = useState(false);
-  const [form] = Form.useForm<ArticleFormValues>();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const categoriesQuery = useQuery({
@@ -327,24 +330,6 @@ function ContentArticlesTab() {
         status,
         is_featured: isFeatured,
       }),
-  });
-
-  const saveMutation = useMutation({
-    mutationFn: (values: ArticleFormValues) => {
-      const payload: SaveContentArticleParams = {
-        ...values,
-        published_at: values.published_at?.toISOString() ?? null,
-      };
-      return editing
-        ? updateContentArticle(editing.id, payload)
-        : createContentArticle(payload);
-    },
-    onSuccess: () => {
-      message.success(t("文章已保存"));
-      setFormOpen(false);
-      setEditing(null);
-      queryClient.invalidateQueries({ queryKey: ["admin-content-articles"] });
-    },
   });
 
   const publishMutation = useMutation({
@@ -411,16 +396,9 @@ function ContentArticlesTab() {
             size="small"
             icon={<EditOutlined />}
             permission="system:content_article:update"
-            onClick={() => {
-              setEditing(record);
-              form.setFieldsValue({
-                ...record,
-                published_at: record.published_at
-                  ? dayjs(record.published_at)
-                  : null,
-              });
-              setFormOpen(true);
-            }}
+            onClick={() =>
+              navigate(`/admin/system/content/articles/${record.id}/edit`)
+            }
           >
             {t("编辑")}
           </PermissionButton>
@@ -470,16 +448,7 @@ function ContentArticlesTab() {
             icon: <PlusOutlined />,
             primary: true,
             permission: "system:content_article:create",
-            onClick: () => {
-              setEditing(null);
-              form.resetFields();
-              form.setFieldsValue({
-                status: "draft",
-                is_featured: false,
-                category_id: categoryOptions[0]?.value,
-              });
-              setFormOpen(true);
-            },
+            onClick: () => navigate("/admin/system/content/articles/new"),
           },
         ]}
       />
@@ -540,88 +509,6 @@ function ContentArticlesTab() {
           onChange: setPage,
         }}
       />
-
-      <Modal
-        title={editing ? t("编辑文章") : t("新增文章")}
-        open={formOpen}
-        onCancel={() => setFormOpen(false)}
-        onOk={() => form.submit()}
-        confirmLoading={saveMutation.isPending}
-        width={900}
-        destroyOnHidden
-      >
-        <Form
-          form={form}
-          layout="vertical"
-          onFinish={(values) => saveMutation.mutate(values)}
-        >
-          <Form.Item
-            name="category_id"
-            label={t("栏目")}
-            rules={[{ required: true }]}
-          >
-            <Select options={categoryOptions} />
-          </Form.Item>
-          <Form.Item
-            name="title"
-            label={t("标题")}
-            rules={[{ required: true }]}
-          >
-            <Input />
-          </Form.Item>
-          <Form.Item
-            name="slug"
-            label="Slug"
-            rules={[
-              { required: true },
-              {
-                pattern: /^[a-z0-9-]+$/,
-                message: t("仅支持小写字母、数字和短横线"),
-              },
-            ]}
-          >
-            <Input placeholder="release-notes" />
-          </Form.Item>
-          <Form.Item name="summary" label={t("摘要")}>
-            <Input.TextArea rows={3} />
-          </Form.Item>
-          <Form.Item
-            name="content"
-            label={t("正文")}
-            rules={[{ required: true }]}
-          >
-            <Input.TextArea rows={10} />
-          </Form.Item>
-          <Form.Item name="cover_image_url" label={t("封面 URL")}>
-            <Input />
-          </Form.Item>
-          <Space wrap>
-            <Form.Item
-              name="status"
-              label={t("状态")}
-              rules={[{ required: true }]}
-            >
-              <Select options={statusOptions} className="admin-filter-select" />
-            </Form.Item>
-            <Form.Item name="published_at" label={t("发布时间")}>
-              <DatePicker showTime className="admin-filter-select" />
-            </Form.Item>
-            <Form.Item
-              name="is_featured"
-              label={t("置顶")}
-              valuePropName="checked"
-            >
-              <Switch />
-            </Form.Item>
-          </Space>
-          <Form.Item name="seo_title" label={t("SEO 标题")}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="seo_description" label={t("SEO 描述")}>
-            <Input.TextArea rows={3} />
-          </Form.Item>
-        </Form>
-      </Modal>
     </Space>
   );
 }

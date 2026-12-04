@@ -1,5 +1,5 @@
 import { LockOutlined, SafetyOutlined, UserOutlined } from "@ant-design/icons";
-import { Alert, Button, Card, Form, Input, Typography, message } from "antd";
+import { Alert, Button, Card, Input, Typography, message } from "antd";
 import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -9,10 +9,12 @@ import {
   login,
 } from "../../api/auth";
 import { ApiRequestError } from "../../api/client";
+import { Form } from "../../components/Form";
 import { LanguageSwitch } from "../../components/LanguageSwitch";
 import { t } from "../../i18n";
 import { ThemeSwitch } from "../../layouts/ThemeSwitch";
 import { useAuthStore } from "../../stores/auth";
+import { diagnostics, reportError } from "../../utils/diagnostics";
 
 type LoginForm = {
   email: string;
@@ -92,6 +94,7 @@ export function LoginPage() {
         roles: session.roles,
         permissions: session.permissions,
         menus: session.menus,
+        desktopCatalog: session.desktop_catalog,
         tenant: session.tenant ?? null,
         departments: session.departments,
         currentDepartment: session.current_department ?? null,
@@ -107,7 +110,7 @@ export function LoginPage() {
           ? t("无法连接后端服务，请先在项目目录运行 cargo loco start")
           : backendMessage;
       setLoginError(errorMessage);
-      message.error(errorMessage);
+      reportError(errorMessage, error);
       // Every attempt uses up the captcha; failures may start requiring one.
       const code = error instanceof ApiRequestError ? error.code : undefined;
       if (
@@ -125,6 +128,9 @@ export function LoginPage() {
   return (
     <div className="login-page">
       <div className="page-language-switch">
+        <Button type="text" onClick={diagnostics.history}>
+          {t("错误记录")}
+        </Button>
         <ThemeSwitch />
         <LanguageSwitch />
       </div>

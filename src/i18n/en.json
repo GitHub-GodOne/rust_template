@@ -1,4 +1,9 @@
 {
+  "博客外观设置缺失": "Blog appearance settings are missing",
+  "未知的博客主题": "Unknown blog theme",
+  "未知的评论状态": "Unknown comment state",
+  "评论不存在": "Comment not found",
+  "该评论已有其他审核结果": "This comment has already been reviewed with a different decision",
   "\n已停止\n": "\nStopped\n",
   "\n进程已结束\n": "\nProcess finished\n",
   "\n进程退出，退出码 {0}\n": "\nProcess exited with code {0}\n",

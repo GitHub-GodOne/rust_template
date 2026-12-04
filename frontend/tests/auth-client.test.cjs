@@ -38,6 +38,8 @@ function makeClient(adapter, { confirmReauth = false } = {}) {
     exports: output.exports,
     require(name) {
       if (/(^|\/)i18n$/.test(name)) return i18n;
+      if (name === "../utils/diagnostics") return {requestId: require("node:crypto").randomUUID,
+        recordFailure: (message,data)=>({message,...data})};
       if (name === "axios") return axiosModule;
       if (name === "../stores/auth") return { useAuthStore: { getState: () => state } };
       if (name === "./reauth")
@@ -158,4 +160,19 @@ test("incorrect login does not refresh or clear an existing session", async () =
   await assert.rejects(session.client.post("/auth/login", {}));
   assert.equal(refreshes, 0);
   assert.equal(session.signOuts(), 0);
+});
+
+test("API failures preserve the request ID accepted by the backend", async () => {
+  const id = require("node:crypto").randomUUID();
+  const session = makeClient(async config => {
+    assert.match(config.headers["x-request-id"],/^[0-9a-f-]{36}$/);
+    const response={status:409, headers:{"x-request-id":id},data:{message:"conflict",code:"CONFLICT"},config};
+    throw new axios.AxiosError("conflict","ERR_BAD_REQUEST",config,undefined,response);
+  });
+  await assert.rejects(session.client.get("/admin/example?ticket=private"), error => {
+    assert.equal(error.diagnostic.traceId,id);
+    assert.equal(error.diagnostic.service,"GET /api/admin/example");
+    assert.equal(error.code,"CONFLICT");
+    return true;
+  });
 });

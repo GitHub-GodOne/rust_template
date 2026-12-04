@@ -1,0 +1,212 @@
+:root[data-theme="bulletin"] {
+  --paper: #e1eeed;
+  --card: #fff;
+  --ink: #223444;
+  --muted: #5a6d78;
+  --accent: #185679;
+  --line: #d7e0e5;
+  --soft: #e6f0f4;
+  --title: var(--sans);
+  --radius: 5px;
+}
+:root[data-theme="bulletin"][data-mode="dark"] {
+  --paper: #182936;
+  --card: #202b37;
+  --ink: #eef3f5;
+  --muted: #adbfca;
+  --accent: #9ed9f6;
+  --line: #364e60;
+  --soft: #263f50;
+}
+[data-theme="bulletin"] body {
+  background: linear-gradient(
+      115deg,
+      var(--paper),
+      color-mix(in srgb, var(--paper), #edac56 29%)
+    )
+    fixed;
+}
+[data-theme="bulletin"] .site-header {
+  background: #263642;
+  color: #fff;
+  --muted: #e2e6ea;
+  --accent: #ffcb50;
+  --paper: #303e48;
+  --line: #52636e;
+  --soft: #334853;
+}
+[data-theme="bulletin"] .brand-mark {
+  color: #293645;
+  border-radius: 50%;
+}
+[data-theme="bulletin"] .header-inner {
+  height: 56px;
+}
+.bulletin-home {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(185px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.bulletin-main,
+.bulletin-side {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+}
+.bulletin-banner {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  min-height: 215px;
+  border-radius: 6px;
+  background: #ffce49;
+  color: #202c32;
+  overflow: hidden;
+}
+.bulletin-banner > div {
+  align-self: center;
+  padding: clamp(20px, 3vw, 44px);
+  position: relative;
+}
+.bulletin-banner h1 {
+  font: 900 clamp(36px, 4.7vw, 76px) / 1.15 var(--title);
+  letter-spacing: -.07em;
+  margin: 8px 0;
+}
+.bulletin-banner img {
+  height: 100%;
+  width: 100%;
+  max-height: 255px;
+  object-fit: cover;
+  clip-path: polygon(18% 0, 100% 0, 100% 100%, 0 100%);
+  filter: sepia(0.25);
+}
+.bulletin-banner a {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 700;
+  margin-top: 8px;
+}
+.bulletin-board,
+.bulletin-profile,
+.bulletin-side .edition-index {
+  background: var(--card);
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  padding: clamp(14px, 2vw, 25px);
+}
+.bulletin-board > h2,
+.bulletin-side h2 {
+  font-size: 19px;
+  font-weight: 700;
+}
+.bulletin-board > h2 {
+  border-left: 4px solid var(--accent);
+  padding-left: 10px;
+}
+.bulletin-row {
+  display: grid;
+  grid-template-columns: 100px minmax(0, 1fr);
+  align-items: center;
+  gap: 17px;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.bulletin-row h3 {
+  font: 650 clamp(16px, 1.6vw, 21px) / 1.4 var(--title);
+  color: var(--accent);
+}
+.bulletin-row:hover h3 {
+  text-decoration: underline;
+}
+.bulletin-row p {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  margin: 3px 0;
+  font-size: 14px;
+}
+.bulletin-thumb {
+  aspect-ratio: 4 / 3;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.bulletin-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.bulletin-profile {
+  text-align: center;
+  border-top: 6px solid var(--accent);
+}
+.bulletin-profile > svg {
+  margin: 4px auto 9px;
+  color: var(--accent);
+}
+.bulletin-profile > div {
+  display: flex;
+  justify-content: center;
+  gap: 30px;
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 9px;
+}
+.bulletin-profile a {
+  font-size: 13px;
+  color: var(--muted);
+}
+.bulletin-profile b {
+  display: block;
+  color: var(--ink);
+  font-size: 20px;
+}
+.bulletin-sections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 430px), 1fr));
+  gap: 16px;
+}
+.bulletin-archive > header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+.bulletin-archive h1 {
+  font-size: 34px;
+  font-weight: 700;
+}
+.bulletin-archive small {
+  margin-left: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.bulletin-detail {
+  max-width: 920px;
+  margin: auto;
+}
+.bulletin-detail .bulletin-board {
+  margin-top: 15px;
+  border-top: 6px solid var(--accent);
+}
+.bulletin-detail .edition-heading {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 0 22px;
+}
+@media (max-width: 760px) {
+  .bulletin-home {
+    grid-template-columns: 1fr;
+  }
+  .bulletin-banner {
+    min-height: 150px;
+  }
+  .bulletin-banner img {
+    max-height: 183px;
+  }
+  .bulletin-row {
+    grid-template-columns: 75px minmax(0, 1fr);
+    gap: 11px;
+  }
+}

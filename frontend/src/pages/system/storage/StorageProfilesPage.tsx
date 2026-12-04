@@ -7,7 +7,6 @@ import {
 } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Form,
   Input,
   Modal,
   Popconfirm,
@@ -37,6 +36,7 @@ import {
   updateStorageProfile,
 } from "../../../api/admin/storage";
 import { fetchTenants } from "../../../api/admin/tenants";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";

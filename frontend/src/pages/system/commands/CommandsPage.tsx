@@ -20,7 +20,6 @@ import {
   Col,
   Drawer,
   Empty,
-  Form,
   Input,
   InputNumber,
   Modal,
@@ -69,6 +68,7 @@ import {
   updateCommandTemplate,
   updateCommandWorkflow,
 } from "../../../api/admin/commands";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
@@ -76,6 +76,7 @@ import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 import { fileKind, mimeFromExtension } from "../uploads/uploadTaskManager";
 
 const statusColor: Record<string, string> = {
@@ -449,7 +450,7 @@ export function CommandsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-command-templates"] });
     },
     onError: (error) => {
-      message.error(error.message || t("命令模板保存失败"));
+      reportError(error.message || t("命令模板保存失败"), error);
     },
   });
   const deleteMutation = useMutation({
@@ -459,7 +460,7 @@ export function CommandsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-command-templates"] });
     },
     onError: (error) => {
-      message.error(error.message || t("命令模板删除失败"));
+      reportError(error.message || t("命令模板删除失败"), error);
     },
   });
   const saveWorkflowMutation = useMutation({
@@ -491,7 +492,7 @@ export function CommandsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-command-workflows"] });
     },
     onError: (error) => {
-      message.error(error.message || t("任务编排保存失败"));
+      reportError(error.message || t("任务编排保存失败"), error);
     },
   });
   const deleteWorkflowMutation = useMutation({
@@ -501,7 +502,7 @@ export function CommandsPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-command-workflows"] });
     },
     onError: (error) => {
-      message.error(error.message || t("任务编排删除失败"));
+      reportError(error.message || t("任务编排删除失败"), error);
     },
   });
   const runWorkflowMutation = useMutation({
@@ -515,7 +516,7 @@ export function CommandsPage() {
       });
     },
     onError: (error) => {
-      message.error(error.message || t("任务编排执行失败"));
+      reportError(error.message || t("任务编排执行失败"), error);
     },
   });
   const runMutation = useMutation({

@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Drawer,
-  Form,
   Input,
   Modal,
   Popconfirm,
@@ -22,6 +21,7 @@ import {
   fetchNotifications,
   markNotificationRead,
 } from "../../../api/admin/notifications";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";

@@ -1,9 +1,10 @@
 import {
+  MutationCache,
   QueryCache,
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
-import { ConfigProvider, type ThemeConfig, message, theme } from "antd";
+import { ConfigProvider, type ThemeConfig, theme } from "antd";
 import enUS from "antd/locale/en_US";
 import zhCN from "antd/locale/zh_CN";
 import dayjs from "dayjs";
@@ -11,10 +12,12 @@ import "dayjs/locale/zh-cn";
 import { useEffect } from "react";
 import { BrowserRouter } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
+import { DiagnosticHost } from "../components/DiagnosticHost";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { ReauthHost } from "../components/ReauthHost";
-import { isEnglish, t } from "../i18n";
+import { isEnglish } from "../i18n";
 import { useThemeStore } from "../stores/theme";
+import { reportError } from "../utils/diagnostics";
 import { AppRouter } from "./router";
 
 dayjs.locale(isEnglish ? "en" : "zh-cn");
@@ -23,14 +26,14 @@ const FONT_FAMILY =
   '"IBM Plex Sans", Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif';
 
 const queryClient = new QueryClient({
-  queryCache: new QueryCache({
-    onError: (error, query) => {
-      if (query.meta?.inlineError) return;
-      void message.error({
-        key: "query-error",
-        content: error.message || t("数据加载失败，请重试"),
-      });
+  mutationCache: new MutationCache({
+    // Runs after the form's onError, so custom context is kept and each failure is shown once.
+    onSettled: (_data, error) => {
+      if (error) reportError(error);
     },
+  }),
+  queryCache: new QueryCache({
+    onError: (error) => reportError(error),
   }),
   defaultOptions: {
     queries: {
@@ -179,6 +182,7 @@ export function App() {
           </ErrorBoundary>
         </BrowserRouter>
         <ReauthHost />
+        <DiagnosticHost />
       </QueryClientProvider>
     </ConfigProvider>
   );

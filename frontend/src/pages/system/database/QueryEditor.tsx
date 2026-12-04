@@ -45,6 +45,7 @@ import {
   updateDbSavedQuery,
 } from "../../../api/admin/dbManager";
 import { t } from "../../../i18n";
+import { reportError, showValidationHint } from "../../../utils/diagnostics";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { ResultGrid } from "./ResultGrid";
 import { SqlEditor, type SqlEditorHandle } from "./SqlEditor";
@@ -156,7 +157,7 @@ export function QueryEditor({
       sql = `${explainPrefix(dbType)}${sql.replace(/;\s*$/, "")}`;
     }
     if (!sql.trim()) {
-      message.info(t("请输入 SQL"));
+      showValidationHint(t("请输入 SQL"));
       return;
     }
     execute.mutate(sql);
@@ -168,7 +169,7 @@ export function QueryEditor({
       cancelled
         ? message.info(t("已请求取消"))
         : message.warning(t("没有正在执行的语句")),
-    onError: (error) => message.error(error.message),
+    onError: (error) => reportError(error.message, error),
   });
 
   const saveQuery = useMutation({
@@ -190,12 +191,20 @@ export function QueryEditor({
       onSaved();
       message.success(t("查询已保存"));
     },
-    onError: (error) => message.error(error.message),
+    onError: (error) => reportError(error.message, error),
   });
+
+  const submitSaveName = () => {
+    if (!saveName.trim()) {
+      showValidationHint(t("请输入查询名称"));
+      return;
+    }
+    saveQuery.mutate(saveName.trim());
+  };
 
   const requestSave = () => {
     if (!(editorRef.current?.getValue() ?? "").trim()) {
-      message.info(t("请输入 SQL"));
+      showValidationHint(t("请输入 SQL"));
       return;
     }
     if (savedQuery) {
@@ -538,19 +547,17 @@ export function QueryEditor({
         onCancel={() => setSaveOpen(false)}
         okText={t("保存")}
         confirmLoading={saveQuery.isPending}
-        okButtonProps={{ disabled: !saveName.trim() }}
-        onOk={() => saveQuery.mutate(saveName.trim())}
+        onOk={submitSaveName}
         destroyOnClose
       >
         <Input
           autoFocus
           maxLength={100}
+          aria-required
           value={saveName}
           placeholder={t("查询名称")}
           onChange={(event) => setSaveName(event.target.value)}
-          onPressEnter={() => {
-            if (saveName.trim()) saveQuery.mutate(saveName.trim());
-          }}
+          onPressEnter={submitSaveName}
         />
       </Modal>
       <HistoryDrawer

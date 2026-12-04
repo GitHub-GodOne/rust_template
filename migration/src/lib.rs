@@ -62,6 +62,8 @@ mod m20261117_000053_domain_mapping_upstream_scheme;
 mod m20261118_000054_public_remote_audio;
 mod m20261121_000055_music_radio;
 mod m20261122_000056_upload_bucket_keys;
+mod m20261203_000057_blog_article_views;
+mod m20261203_000058_blog_preferences_and_comments;
 
 pub struct Migrator;
 
@@ -126,6 +128,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261118_000054_public_remote_audio::Migration),
             Box::new(m20261121_000055_music_radio::Migration),
             Box::new(m20261122_000056_upload_bucket_keys::Migration),
+            Box::new(m20261203_000057_blog_article_views::Migration),
+            Box::new(m20261203_000058_blog_preferences_and_comments::Migration),
             // inject-above (do not remove this comment)
         ]
     }
