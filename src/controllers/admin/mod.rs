@@ -11,6 +11,7 @@ use crate::{
 pub mod ai_images;
 pub mod backups;
 pub mod blog;
+pub mod blog_sites;
 pub mod certificates;
 pub mod chat_messages;
 pub mod commands;
@@ -34,6 +35,7 @@ pub mod notifications;
 pub mod payments;
 pub mod permissions;
 pub mod primary_database;
+pub mod project_config;
 pub mod project_cli;
 pub mod rate_limits;
 pub mod rathole;
@@ -41,6 +43,7 @@ pub mod rdp;
 pub mod recycle_bin;
 pub mod remote_audio;
 pub mod remote_sessions;
+pub mod resource_visibility;
 pub mod roles;
 pub mod scheduled_tasks;
 pub mod sessions;
@@ -132,6 +135,10 @@ pub fn public_routes() -> Routes {
 fn core_routes(routes: Routes) -> Routes {
     routes
         .add("/api/admin/dashboard/overview", get(dashboard::overview))
+        .add(
+            "/api/admin/project-config",
+            get(project_config::status).post(project_config::change),
+        )
         .add("/api/admin/primary-database", get(primary_database::status))
         .add(
             "/api/admin/primary-database/apply",
@@ -232,6 +239,10 @@ fn core_routes(routes: Routes) -> Routes {
                 .put(departments::update)
                 .delete(departments::delete),
         )
+        .add(
+            "/api/admin/roles/{id}/resource-visibility",
+            get(resource_visibility::list).put(resource_visibility::save),
+        )
         .add("/api/admin/data-scopes", get(data_scopes::list))
 }
 
@@ -289,6 +300,7 @@ fn operations_infrastructure_routes(routes: Routes) -> Routes {
             post(rathole::start),
         )
         .add("/api/admin/rathole/profiles/{id}/stop", post(rathole::stop))
+        .add("/api/admin/rathole/profiles/{id}/activation", axum::routing::delete(rathole::cancel_activation))
         .add("/api/admin/rathole/validate", post(rathole::validate))
         .add("/api/admin/rathole/genkey", post(rathole::genkey))
         .add(
@@ -303,7 +315,10 @@ fn operations_infrastructure_routes(routes: Routes) -> Routes {
             "/api/admin/backups/{id}",
             get(backups::get).delete(backups::delete),
         )
-        .add("/api/admin/backups/{id}/archive", get(backups::archive_info))
+        .add(
+            "/api/admin/backups/{id}/archive",
+            get(backups::archive_info),
+        )
         .add("/api/admin/backups/{id}/deliver", post(backups::deliver))
         .add(
             "/api/admin/backups/{id}/restores",
@@ -531,6 +546,14 @@ fn payment_routes(routes: Routes) -> Routes {
 fn content_routes(routes: Routes) -> Routes {
     routes
         .add(
+            "/api/admin/blog-sites",
+            get(blog_sites::list).post(blog_sites::create),
+        )
+        .add(
+            "/api/admin/blog-sites/{id}",
+            axum::routing::put(blog_sites::update).delete(blog_sites::delete),
+        )
+        .add(
             "/api/admin/blog-appearance",
             get(blog::get_appearance).put(blog::save_appearance),
         )
@@ -691,6 +714,7 @@ fn log_setting_routes(routes: Routes) -> Routes {
             "/api/admin/email-templates/{id}/preview",
             post(email_templates::preview),
         )
+        .add("/api/admin/email-templates/{id}/send", post(email_templates::send))
         .add(
             "/api/admin/email-templates/{id}/test-send",
             post(email_templates::test_send),

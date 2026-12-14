@@ -46,6 +46,7 @@ export type ImConversation = {
 };
 
 export type ImConversationDetail = ImConversation & {
+  max_message_chars: number;
   members: ImMember[];
 };
 

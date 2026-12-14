@@ -1,3 +1,6 @@
+import { useShortcut } from "../../../layouts/shortcuts/ShortcutProvider";
+import { receiveRemoteText } from "./remoteClipboard";
+import { useRemotePaste } from "./useRemotePaste";
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
@@ -17,7 +20,8 @@ import {
   SnippetsOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
-import type RFB from "@novnc/novnc";
+import type { ViewportState } from "../remote-desktop/remoteViewport";
+import { ViewportZoomBadge } from "../remote-desktop/ViewportZoomBadge";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -61,7 +65,7 @@ import {
   VncQuickBar,
   VncShortcutsDrawer,
 } from "./VncQuickBar";
-import { useRemoteWorkspace } from "./useRemoteWorkspace";
+import { useWorkspaceViewport } from "../../../layouts/useWorkspaceViewport";
 import { useVncPointerModes } from "./useVncPointerModes";
 import { prefersTrackpad, storeFlag, storedFlag } from "./viewerPrefs";
 import { sendVncClipboard } from "./vncClipboard";
@@ -111,7 +115,7 @@ type InitialVncState = {
 };
 
 type RfbRuntime = {
-  rfb: RFB | null;
+  rfb: VncConnection | null;
   host: HTMLDivElement | null;
 };
 
@@ -127,6 +131,7 @@ type PendingVncCredentialSave = {
 type AttachSessionResult = "attached" | "stale" | "failed";
 
 type VncViewerHostProps = {
+  connection: VncConnection | null;
   sessionId: string;
   active: boolean;
   status: VncStatus;
@@ -255,6 +260,7 @@ function initialState(): InitialVncState {
 }
 
 const VncViewerHost = memo(function VncViewerHost({
+  connection,
   sessionId,
   active,
   status,
@@ -269,6 +275,15 @@ const VncViewerHost = memo(function VncViewerHost({
   const pointerRef = useRef<HTMLSpanElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const trackpadCursorRef = useRef<HTMLSpanElement | null>(null);
+  const [view, setView] = useState<ViewportState>();
+  useEffect(() => {
+    if (!connection || !active || status !== "connected") return;
+    const refresh = () => setView(connection.view);
+    connection.viewport.layout();
+    refresh();
+    connection.addEventListener("viewportchange", refresh);
+    return () => connection.removeEventListener("viewportchange", refresh);
+  }, [connection, active, status]);
   useVncPointerModes({
     stageRef,
     cursorRef: trackpadCursorRef,
@@ -276,6 +291,11 @@ const VncViewerHost = memo(function VncViewerHost({
     trackpad,
     rightClickArmed,
     onRightClickUsed,
+    onPinch: (x,y,scale,dx,dy) => {
+      connection?.viewport.zoomAt(x-dx,y-dy,scale);
+      connection?.viewport.panBy(dx,dy);
+    },
+    onCursorMove: (x,y) => connection?.viewport.follow(x,y),
   });
   const bindRef = useCallback(
     (host: HTMLDivElement | null) => {
@@ -308,6 +328,7 @@ const VncViewerHost = memo(function VncViewerHost({
   return (
     <div
       ref={stageRef}
+      data-remote-clipboard={active && status === "connected" ? "vnc:" + sessionId : undefined}
       className={`vnc-viewer-stage${rightClickArmed ? " is-right-click-armed" : ""}${trackpad ? " is-trackpad" : ""}`}
       style={{ display: active ? "block" : "none" }}
       onPointerDown={updatePointer}
@@ -323,6 +344,8 @@ const VncViewerHost = memo(function VncViewerHost({
       <div ref={bindRef} className="vnc-viewer-host" />
       <span ref={pointerRef} className="vnc-local-pointer" aria-hidden="true" />
       <TrackpadCursor ref={trackpadCursorRef} />
+      {status === "connected" && view?.zoomed &&
+        <ViewportZoomBadge scale={view.scale} onFit={() => connection?.viewport.fit()} />}
       {status !== "connected" ? (
         <div className="vnc-viewer-state" aria-live="polite">
           <DesktopOutlined />
@@ -373,6 +396,8 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
   const [resolution, changeResolution] = useResolutionPreference(vncResolutionStorageKey, () => "auto");
   const [viewerExpanded, setViewerExpanded] = useState(false);
+  const toggleFullscreen = () => setViewerExpanded(current => !current);
+  useShortcut("remoteFullscreen", toggleFullscreen, visible);
   const [trackpad, setTrackpad] = useState(() =>
     storedFlag(vncTrackpadStorageKey, prefersTrackpad),
   );
@@ -397,7 +422,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   const mobileKeyboardRef = useRef<HTMLTextAreaElement>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
-  const pageRef = useRemoteWorkspace(workspaceRef, visible);
+  const pageRef = useWorkspaceViewport(visible, workspaceRef);
 
   // Hides the admin chrome (header, dock) that would cover the remote screen.
   useEffect(() => {
@@ -533,7 +558,6 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
             credentials: hasTicketCredentials ? ticketCredentials : undefined,
           },
         );
-        rfb.scaleViewport = true;
         rfb.setResolution(resolution);
         rfb.onDesktopSize = (width, height) => {
           if (runtimesRef.current.get(session.id)?.rfb === rfb) {
@@ -544,7 +568,8 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
         rfb.background = "#0b1020";
         rfb.addEventListener("clipboard", (event: Event) => {
           const text = (event as CustomEvent<{ text?: string }>).detail?.text;
-          if (typeof text === "string") {
+          if (typeof text === "string" && runtimesRef.current.get(session.id)?.rfb === rfb) {
+            receiveRemoteText("vnc:" + session.id, text);
             setRemoteClipboards((current) => ({
               ...current,
               [session.id]: text,
@@ -1100,6 +1125,13 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
     [activeRfb],
   );
 
+  useRemotePaste({
+    session: visible && activeSession?.status === "connected" ? "vnc:" + activeSession.id : null,
+    write: pasteToRemote,
+    strokes: sendStrokes,
+    release: (key) => activeRfb()?.sendKey(key.keysym, key.code, false),
+  });
+
   const typeText = useCallback(
     (text: string) => {
       const rfb = activeRfb();
@@ -1380,7 +1412,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                       )
                     }
                     aria-label={viewerExpanded ? t("退出全屏") : t("全屏显示")}
-                    onClick={() => setViewerExpanded((current) => !current)}
+                    onClick={toggleFullscreen}
                   />
                 </Tooltip>
                 <Popconfirm
@@ -1411,6 +1443,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
               {state.sessions.length > 0 ? (
                 state.sessions.map((session) => (
                   <VncViewerHost
+                    connection={runtimesRef.current.get(session.id)?.rfb ?? null}
                     key={session.id}
                     sessionId={session.id}
                     active={state.activeSessionId === session.id}

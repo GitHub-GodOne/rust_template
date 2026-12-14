@@ -7,6 +7,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+use crate::models::resource_visibility::{Access, Resource};
 use axum::{
     extract::{ws::Message, ws::WebSocket, ws::WebSocketUpgrade, Path},
     http::{header, HeaderMap, HeaderName, HeaderValue},
@@ -28,6 +29,7 @@ static COMMAND_LOG_TICKETS: OnceLock<Mutex<HashMap<String, CommandLogTicket>>> =
 #[derive(Debug, Clone)]
 struct CommandLogTicket {
     run_id: i32,
+    actor_id: i32,
     expires_at: chrono::DateTime<Utc>,
 }
 
@@ -177,6 +179,7 @@ pub struct CommandTemplateRecord {
     pub python_venv_path: Option<String>,
     pub timeout_seconds: Option<i32>,
     pub preview_path_template: Option<String>,
+    pub run_on_startup: bool,
     pub enabled: bool,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
@@ -317,10 +320,11 @@ pub struct SaveCommandTemplateParams {
     pub python_venv_path: Option<String>,
     pub timeout_seconds: Option<i32>,
     pub preview_path_template: Option<String>,
+    pub run_on_startup: Option<bool>,
     pub enabled: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct RunCommandParams {
     pub name: Option<String>,
     pub working_directory: Option<String>,
@@ -420,11 +424,16 @@ pub async fn list(
     State(ctx): State<AppContext>,
     Query(params): Query<CommandTemplateQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
     command_runner::mark_stale_runs_failed(&ctx.db).await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = command_templates::Entity::find().order_by_desc(command_templates::Column::Id);
+    let mut query = command_templates::Entity::find()
+        .filter(
+            Access::Read(actor.id, Resource::Commands)
+                .condition(command_templates::Column::CreatedBy),
+        )
+        .order_by_desc(command_templates::Column::Id);
 
     if let Some(keyword) = params.keyword.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(
@@ -469,8 +478,8 @@ pub async fn get(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
-    let template = find_template(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
+    let template = find_template(&ctx, id, Access::Read(actor.id, Resource::Commands)).await?;
     Ok(responses::ok(CommandTemplateRecord::from(template)))
 }
 
@@ -486,17 +495,23 @@ pub async fn get(
 pub async fn create(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    session: crate::controllers::admin::SessionExt,
     Json(params): Json<SaveCommandTemplateParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:command:create").await?;
     validate_template(&params)?;
     ensure_template_code_unique(&ctx, &params.code, None).await?;
+    if params.run_on_startup.unwrap_or(false) {
+        rbac::assert_permission(&ctx.db, actor.id, "system:command:run").await?;
+        crate::controllers::admin::require_reauth(&ctx, &session).await?;
+    }
     let template = command_templates::ActiveModel {
         name: Set(params.name),
         code: Set(params.code.trim().to_string()),
         description: Set(normalize_optional(params.description)),
         working_directory: Set(params.working_directory),
         command: Set(params.command),
+        run_on_startup: Set(params.run_on_startup.unwrap_or(false)),
         default_args: Set(normalize_optional(params.default_args)),
         env_vars: Set(normalize_optional(params.env_vars)),
         setup_script: Set(normalize_optional(params.setup_script)),
@@ -527,18 +542,25 @@ pub async fn update(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
+    session: crate::controllers::admin::SessionExt,
     Json(params): Json<SaveCommandTemplateParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:command:update").await?;
     validate_template(&params)?;
     ensure_template_code_unique(&ctx, &params.code, Some(id)).await?;
-    let template = find_template(&ctx, id).await?;
+    let template = find_template(&ctx, id, Access::Owner(actor.id)).await?;
+    let run_on_startup = params.run_on_startup.unwrap_or(template.run_on_startup);
+    if run_on_startup {
+        rbac::assert_permission(&ctx.db, actor.id, "system:command:run").await?;
+        crate::controllers::admin::require_reauth(&ctx, &session).await?;
+    }
     let mut active = template.into_active_model();
     active.name = Set(params.name);
     active.code = Set(params.code.trim().to_string());
     active.description = Set(normalize_optional(params.description));
     active.working_directory = Set(params.working_directory);
     active.command = Set(params.command);
+    active.run_on_startup = Set(run_on_startup);
     active.default_args = Set(normalize_optional(params.default_args));
     active.env_vars = Set(normalize_optional(params.env_vars));
     active.setup_script = Set(normalize_optional(params.setup_script));
@@ -566,7 +588,7 @@ pub async fn delete(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:command:delete").await?;
-    let template = find_template(&ctx, id).await?;
+    let template = find_template(&ctx, id, Access::Owner(actor.id)).await?;
     crate::services::recycle_bin::delete_row(
         &ctx.db,
         crate::services::recycle_bin::Deletion::new("commands", id, &template.name, &actor),
@@ -592,10 +614,12 @@ pub async fn list_api_keys(
     State(ctx): State<AppContext>,
     Query(params): Query<CommandApiKeyQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:api_key:list").await?;
+    let actor = authorize(&ctx, &auth, "system:api_key:list").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = command_api_keys::Entity::find().order_by_desc(command_api_keys::Column::Id);
+    let mut query = command_api_keys::Entity::find()
+        .filter(Access::Owner(actor.id).condition(command_api_keys::Column::CreatedBy))
+        .order_by_desc(command_api_keys::Column::Id);
     if let Some(keyword) = params.keyword.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(
             Condition::any()
@@ -674,14 +698,12 @@ pub async fn update_api_key(
     validate_api_key(&params)?;
     let token = normalize_optional(params.token).unwrap_or_else(generate_api_token);
     ensure_api_key_token_unique(&ctx, &token, Some(id)).await?;
-    let key = find_api_key(&ctx, id).await?;
-    let owner_id = key.created_by.or(Some(actor.id));
+    let key = find_api_key(&ctx, id, Access::Owner(actor.id)).await?;
     let mut active = key.into_active_model();
     active.name = Set(params.name.trim().to_string());
     active.token = Set(token);
     active.description = Set(normalize_optional(params.description));
     active.enabled = Set(params.enabled.unwrap_or(true));
-    active.created_by = Set(owner_id);
     active.updated_by = Set(Some(actor.id));
     let key = active.update(&ctx.db).await?;
     Ok(responses::ok(CommandApiKeyRecord::from(key)))
@@ -702,7 +724,7 @@ pub async fn delete_api_key(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:api_key:delete").await?;
-    let api_key = find_api_key(&ctx, id).await?;
+    let api_key = find_api_key(&ctx, id, Access::Owner(actor.id)).await?;
     crate::services::recycle_bin::delete_row(
         &ctx.db,
         crate::services::recycle_bin::Deletion::new("api_keys", id, &api_key.name, &actor),
@@ -728,11 +750,16 @@ pub async fn list_workflows(
     State(ctx): State<AppContext>,
     Query(params): Query<CommandWorkflowQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
     command_runner::mark_stale_runs_failed(&ctx.db).await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = command_workflows::Entity::find().order_by_desc(command_workflows::Column::Id);
+    let mut query = command_workflows::Entity::find()
+        .filter(
+            Access::Read(actor.id, Resource::Commands)
+                .condition(command_workflows::Column::CreatedBy),
+        )
+        .order_by_desc(command_workflows::Column::Id);
     if let Some(keyword) = params.keyword.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(
             Condition::any()
@@ -774,8 +801,8 @@ pub async fn get_workflow(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
-    let workflow = find_workflow(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
+    let workflow = find_workflow(&ctx, id, Access::Read(actor.id, Resource::Commands)).await?;
     Ok(responses::ok(workflow_record(&ctx, workflow).await?))
 }
 
@@ -794,7 +821,7 @@ pub async fn create_workflow(
     Json(params): Json<SaveCommandWorkflowParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:command:create").await?;
-    validate_workflow(&ctx, &params).await?;
+    validate_workflow(&ctx, actor.id, &params).await?;
     ensure_workflow_code_unique(&ctx, &params.code, None).await?;
     let workflow = command_workflows::ActiveModel {
         name: Set(params.name),
@@ -828,9 +855,9 @@ pub async fn update_workflow(
     Json(params): Json<SaveCommandWorkflowParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:command:update").await?;
-    validate_workflow(&ctx, &params).await?;
+    validate_workflow(&ctx, actor.id, &params).await?;
     ensure_workflow_code_unique(&ctx, &params.code, Some(id)).await?;
-    let workflow = find_workflow(&ctx, id).await?;
+    let workflow = find_workflow(&ctx, id, Access::Owner(actor.id)).await?;
     let mut active = workflow.into_active_model();
     active.name = Set(params.name);
     active.code = Set(params.code.trim().to_string());
@@ -861,7 +888,7 @@ pub async fn delete_workflow(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:command:delete").await?;
-    let workflow = find_workflow(&ctx, id).await?;
+    let workflow = find_workflow(&ctx, id, Access::Owner(actor.id)).await?;
     crate::services::recycle_bin::delete_row(
         &ctx.db,
         crate::services::recycle_bin::Deletion::new(
@@ -897,7 +924,7 @@ pub async fn run_workflow(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:command:run").await?;
     crate::controllers::admin::require_reauth(&ctx, &session).await?;
-    let workflow = find_workflow(&ctx, id).await?;
+    let workflow = find_workflow(&ctx, id, Access::Owner(actor.id)).await?;
     if !workflow.enabled {
         return Err(ApiError::bad_request("command workflow is disabled"));
     }
@@ -926,11 +953,15 @@ pub async fn list_workflow_runs(
     State(ctx): State<AppContext>,
     Query(params): Query<CommandWorkflowRunQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query =
-        command_workflow_runs::Entity::find().order_by_desc(command_workflow_runs::Column::Id);
+    let mut query = command_workflow_runs::Entity::find()
+        .filter(
+            Access::Read(actor.id, Resource::CommandHistory)
+                .condition(command_workflow_runs::Column::CreatedBy),
+        )
+        .order_by_desc(command_workflow_runs::Column::Id);
     if let Some(workflow_id) = params.workflow_id {
         query = query.filter(command_workflow_runs::Column::WorkflowId.eq(workflow_id));
     }
@@ -971,8 +1002,8 @@ pub async fn get_workflow_run(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
-    let run = find_workflow_run(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
+    let run = find_workflow_run(&ctx, id, Access::Read(actor.id, Resource::CommandHistory)).await?;
     Ok(responses::ok(workflow_run_record(&ctx, run).await?))
 }
 
@@ -995,14 +1026,25 @@ pub async fn run_template(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:command:run").await?;
     crate::controllers::admin::require_reauth(&ctx, &session).await?;
-    let template = find_template(&ctx, id).await?;
+    let template = find_template(&ctx, id, Access::Owner(actor.id)).await?;
     if !template.enabled {
         return Err(ApiError::bad_request("command template is disabled"));
     }
+    let request = template_run_request(template, params, actor.id, "manual")?;
+    let run = command_runner::start_command_run(ctx.db.clone(), request).await?;
+    Ok(responses::ok(CommandRunRecord::from(run)))
+}
+
+fn template_run_request(
+    template: command_templates::Model,
+    params: RunCommandParams,
+    actor_id: i32,
+    trigger: &str,
+) -> ApiResult<CommandRunRequest> {
     let command_line = params
         .command_line
         .unwrap_or_else(|| build_template_command_line(&template));
-    let request = CommandRunRequest {
+    Ok(CommandRunRequest {
         template_id: Some(template.id),
         name: params.name.unwrap_or(template.name),
         working_directory: params
@@ -1021,11 +1063,52 @@ pub async fn run_template(
             params.max_retries,
             params.retry_delay_seconds,
         )?,
-        triggered_by: "manual".to_string(),
-        created_by: Some(actor.id),
+        triggered_by: trigger.to_owned(),
+        created_by: Some(actor_id),
+    })
+}
+
+pub(crate) async fn run_startup_templates(ctx: &AppContext) {
+    let templates = command_templates::Entity::find()
+        .filter(command_templates::Column::Enabled.eq(true))
+        .filter(command_templates::Column::RunOnStartup.eq(true))
+        .order_by_asc(command_templates::Column::Id)
+        .all(&ctx.db)
+        .await;
+    let templates = match templates {
+        Ok(templates) => templates,
+        Err(error) => {
+            tracing::error!(%error, "cannot load startup command templates");
+            return;
+        }
     };
-    let run = command_runner::start_command_run(ctx.db.clone(), request).await?;
-    Ok(responses::ok(CommandRunRecord::from(run)))
+    for template in templates {
+        let id = template.id;
+        if let Err(error) = run_startup_template(ctx, template).await {
+            tracing::warn!(
+                template_id = id,
+                code = error.code(),
+                "startup command template did not start"
+            );
+        }
+    }
+}
+
+async fn run_startup_template(
+    ctx: &AppContext,
+    template: command_templates::Model,
+) -> ApiResult<()> {
+    let owner = template
+        .created_by
+        .ok_or_else(|| ApiError::forbidden("missing command owner"))?;
+    let user = users::Entity::find_by_id(owner).one(&ctx.db).await?;
+    if !user.is_some_and(|user| user.status == crate::models::user_sessions::USER_ACTIVE) {
+        return Err(ApiError::forbidden("inactive command owner"));
+    }
+    rbac::assert_permission(&ctx.db, owner, "system:command:run").await?;
+    let request = template_run_request(template, RunCommandParams::default(), owner, "startup")?;
+    command_runner::start_command_run(ctx.db.clone(), request).await?;
+    Ok(())
 }
 
 #[utoipa::path(
@@ -1087,8 +1170,8 @@ pub async fn api_run_command(
     headers: HeaderMap,
     Json(params): Json<CommandApiRunParams>,
 ) -> ApiResult<Response> {
-    let key = authorize_command_api_key(&ctx, &headers).await?;
-    let request = build_api_command_request(&ctx, params, &key).await?;
+    let (key, owner_id) = authorize_command_api_key(&ctx, &headers).await?;
+    let request = build_api_command_request(&ctx, params, &key, owner_id).await?;
     let run = command_runner::start_command_run(ctx.db.clone(), request).await?;
     Ok(responses::ok(CommandRunRecord::from(run)))
 }
@@ -1108,8 +1191,8 @@ pub async fn api_get_run_status(
     Path(id): Path<i32>,
     Query(params): Query<CommandRunLogQueryParams>,
 ) -> ApiResult<Response> {
-    authorize_command_api_key(&ctx, &headers).await?;
-    let run = find_run(&ctx, id).await?;
+    let (_, owner_id) = authorize_command_api_key(&ctx, &headers).await?;
+    let run = find_run(&ctx, id, Access::Owner(owner_id)).await?;
     let logs = run_logs(&ctx, id, &params).await?;
     Ok(responses::ok(CommandApiRunStatusRecord {
         run: CommandRunRecord::from(run),
@@ -1131,11 +1214,16 @@ pub async fn list_runs(
     State(ctx): State<AppContext>,
     Query(params): Query<CommandRunQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
     command_runner::mark_stale_runs_failed(&ctx.db).await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = command_runs::Entity::find().order_by_desc(command_runs::Column::Id);
+    let mut query = command_runs::Entity::find()
+        .filter(
+            Access::Read(actor.id, Resource::CommandHistory)
+                .condition(command_runs::Column::CreatedBy),
+        )
+        .order_by_desc(command_runs::Column::Id);
     if let Some(template_id) = params.template_id {
         query = query.filter(command_runs::Column::TemplateId.eq(template_id));
     }
@@ -1180,8 +1268,8 @@ pub async fn get_run(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
-    let run = find_run(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
+    let run = find_run(&ctx, id, Access::Read(actor.id, Resource::CommandHistory)).await?;
     Ok(responses::ok(CommandRunRecord::from(run)))
 }
 
@@ -1200,8 +1288,8 @@ pub async fn list_run_logs(
     Path(id): Path<i32>,
     Query(params): Query<CommandRunLogQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
-    find_run(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
+    find_run(&ctx, id, Access::Read(actor.id, Resource::CommandHistory)).await?;
     Ok(responses::ok(run_logs(&ctx, id, &params).await?))
 }
 
@@ -1219,8 +1307,8 @@ pub async fn preview_run_artifact(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
-    let run = find_run(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
+    let run = find_run(&ctx, id, Access::Read(actor.id, Resource::CommandHistory)).await?;
     let preview_path = run
         .preview_path
         .as_deref()
@@ -1279,7 +1367,8 @@ pub async fn cancel_run(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:cancel").await?;
+    let actor = authorize(&ctx, &auth, "system:command:cancel").await?;
+    find_run(&ctx, id, Access::Owner(actor.id)).await?;
     let run = command_runner::cancel_run(&ctx.db, id).await?;
     Ok(responses::ok(CommandRunRecord::from(run)))
 }
@@ -1298,8 +1387,8 @@ pub async fn create_log_ticket(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:command:list").await?;
-    find_run(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:command:list").await?;
+    find_run(&ctx, id, Access::Read(actor.id, Resource::CommandHistory)).await?;
     let ticket = Uuid::new_v4().to_string();
     let expires_at = Utc::now() + Duration::seconds(COMMAND_LOG_TICKET_TTL_SECONDS);
     log_ticket_store()
@@ -1309,6 +1398,7 @@ pub async fn create_log_ticket(
             ticket.clone(),
             CommandLogTicket {
                 run_id: id,
+                actor_id: actor.id,
                 expires_at,
             },
         );
@@ -1320,11 +1410,19 @@ pub async fn create_log_ticket(
 
 #[debug_handler]
 pub async fn run_ws(
-    State(_ctx): State<AppContext>,
+    State(ctx): State<AppContext>,
     Path(ticket): Path<String>,
     ws: WebSocketUpgrade,
 ) -> ApiResult<Response> {
-    let run_id = consume_log_ticket(&ticket)?;
+    let ticket = consume_log_ticket(&ticket)?;
+    rbac::assert_permission(&ctx.db, ticket.actor_id, "system:command:list").await?;
+    let run_id = ticket.run_id;
+    find_run(
+        &ctx,
+        run_id,
+        Access::Read(ticket.actor_id, Resource::CommandHistory),
+    )
+    .await?;
     Ok(ws
         .on_upgrade(move |socket| stream_run_logs(socket, run_id))
         .into_response())
@@ -1352,7 +1450,7 @@ fn log_ticket_store() -> &'static Mutex<HashMap<String, CommandLogTicket>> {
     COMMAND_LOG_TICKETS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn consume_log_ticket(ticket: &str) -> ApiResult<i32> {
+fn consume_log_ticket(ticket: &str) -> ApiResult<CommandLogTicket> {
     let now = Utc::now();
     let mut store = log_ticket_store()
         .lock()
@@ -1367,13 +1465,13 @@ fn consume_log_ticket(ticket: &str) -> ApiResult<i32> {
             "invalid or expired command log ticket",
         ));
     }
-    Ok(ticket.run_id)
+    Ok(ticket)
 }
 
 async fn authorize_command_api_key(
     ctx: &AppContext,
     headers: &HeaderMap,
-) -> ApiResult<command_api_keys::Model> {
+) -> ApiResult<(command_api_keys::Model, i32)> {
     let token = bearer_token(headers)?;
     let key = command_api_keys::Entity::find()
         .filter(command_api_keys::Column::Token.eq(token))
@@ -1390,11 +1488,14 @@ async fn authorize_command_api_key(
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::unauthorized("API key owner no longer exists"))?;
+    if owner.status != crate::models::user_sessions::USER_ACTIVE {
+        return Err(ApiError::unauthorized("API key owner is inactive"));
+    }
     rbac::assert_permission(&ctx.db, owner.id, "system:command:run").await?;
     let mut active = key.clone().into_active_model();
     active.last_used_at = Set(Some(Utc::now().fixed_offset()));
     let key = active.update(&ctx.db).await?;
-    Ok(key)
+    Ok((key, owner_id))
 }
 
 fn bearer_token(headers: &HeaderMap) -> ApiResult<String> {
@@ -1420,6 +1521,7 @@ async fn build_api_command_request(
     ctx: &AppContext,
     params: CommandApiRunParams,
     key: &command_api_keys::Model,
+    owner_id: i32,
 ) -> ApiResult<CommandRunRequest> {
     let triggered_by = format!("api:{}", key.name);
     if params.template_id.is_some()
@@ -1428,7 +1530,8 @@ async fn build_api_command_request(
             .as_deref()
             .is_some_and(|value| !value.trim().is_empty())
     {
-        let template = find_template_for_api(ctx, params.template_id, params.template_code).await?;
+        let template =
+            find_template_for_api(ctx, owner_id, params.template_id, params.template_code).await?;
         if !template.enabled {
             return Err(ApiError::bad_request("command template is disabled"));
         }
@@ -1487,16 +1590,18 @@ async fn build_api_command_request(
 
 async fn find_template_for_api(
     ctx: &AppContext,
+    owner_id: i32,
     template_id: Option<i32>,
     template_code: Option<String>,
 ) -> ApiResult<command_templates::Model> {
     if let Some(id) = template_id {
-        return find_template(ctx, id).await;
+        return find_template(ctx, id, Access::Owner(owner_id)).await;
     }
     let code = template_code
         .and_then(|value| normalize_optional(Some(value)))
         .ok_or_else(|| ApiError::bad_request("template id or code is required"))?;
     command_templates::Entity::find()
+        .filter(command_templates::Column::CreatedBy.eq(owner_id))
         .filter(command_templates::Column::Code.eq(code))
         .one(&ctx.db)
         .await?
@@ -1523,36 +1628,57 @@ async fn run_logs(
         .collect::<Vec<_>>())
 }
 
-async fn find_template(ctx: &AppContext, id: i32) -> ApiResult<command_templates::Model> {
+async fn find_template(
+    ctx: &AppContext,
+    id: i32,
+    access: Access,
+) -> ApiResult<command_templates::Model> {
     command_templates::Entity::find_by_id(id)
+        .filter(access.condition(command_templates::Column::CreatedBy))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("command template not found"))
 }
 
-async fn find_api_key(ctx: &AppContext, id: i32) -> ApiResult<command_api_keys::Model> {
+async fn find_api_key(
+    ctx: &AppContext,
+    id: i32,
+    access: Access,
+) -> ApiResult<command_api_keys::Model> {
     command_api_keys::Entity::find_by_id(id)
+        .filter(access.condition(command_api_keys::Column::CreatedBy))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("command api key not found"))
 }
 
-async fn find_run(ctx: &AppContext, id: i32) -> ApiResult<command_runs::Model> {
+async fn find_run(ctx: &AppContext, id: i32, access: Access) -> ApiResult<command_runs::Model> {
     command_runs::Entity::find_by_id(id)
+        .filter(access.condition(command_runs::Column::CreatedBy))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("command run not found"))
 }
 
-async fn find_workflow(ctx: &AppContext, id: i32) -> ApiResult<command_workflows::Model> {
+async fn find_workflow(
+    ctx: &AppContext,
+    id: i32,
+    access: Access,
+) -> ApiResult<command_workflows::Model> {
     command_workflows::Entity::find_by_id(id)
+        .filter(access.condition(command_workflows::Column::CreatedBy))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("command workflow not found"))
 }
 
-async fn find_workflow_run(ctx: &AppContext, id: i32) -> ApiResult<command_workflow_runs::Model> {
+async fn find_workflow_run(
+    ctx: &AppContext,
+    id: i32,
+    access: Access,
+) -> ApiResult<command_workflow_runs::Model> {
     command_workflow_runs::Entity::find_by_id(id)
+        .filter(access.condition(command_workflow_runs::Column::CreatedBy))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("command workflow run not found"))
@@ -1736,7 +1862,11 @@ async fn ensure_workflow_code_unique(
     Ok(())
 }
 
-async fn validate_workflow(ctx: &AppContext, params: &SaveCommandWorkflowParams) -> ApiResult<()> {
+async fn validate_workflow(
+    ctx: &AppContext,
+    actor_id: i32,
+    params: &SaveCommandWorkflowParams,
+) -> ApiResult<()> {
     if params.name.trim().is_empty() || params.code.trim().is_empty() {
         return Err(ApiError::bad_request("name and code are required"));
     }
@@ -1761,7 +1891,7 @@ async fn validate_workflow(ctx: &AppContext, params: &SaveCommandWorkflowParams)
             ));
         }
         validate_json_object(step.env_vars.as_deref(), "env_vars")?;
-        find_template(ctx, step.template_id).await?;
+        find_template(ctx, step.template_id, Access::Owner(actor_id)).await?;
     }
     Ok(())
 }
@@ -1821,6 +1951,7 @@ impl From<command_templates::Model> for CommandTemplateRecord {
             description: template.description,
             working_directory: template.working_directory,
             command: template.command,
+            run_on_startup: template.run_on_startup,
             default_args: template.default_args,
             env_vars: template.env_vars,
             setup_script: template.setup_script,

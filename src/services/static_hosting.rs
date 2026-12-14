@@ -48,6 +48,14 @@ pub struct StaticSiteConfig {
     pub key: String,
     pub name: String,
     pub url_path: String,
+    /// Optional HTTP listener on the server's IPv4 loopback interface.
+    #[serde(default)]
+    pub local_port: Option<u16>,
+    #[serde(default = "default_local_url_path")]
+    pub local_url_path: String,
+    /// Runtime diagnostic returned by the site list when startup could not bind the port.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub local_listener_error: Option<String>,
     pub local_root: String,
     #[serde(default = "default_index_file")]
     pub index_file: String,
@@ -110,6 +118,10 @@ struct CachedSites {
 
 static SITE_CACHE: OnceLock<RwLock<Option<CachedSites>>> = OnceLock::new();
 
+fn default_local_url_path() -> String {
+    "/".into()
+}
+
 fn default_index_file() -> String {
     "index.html".to_string()
 }
@@ -144,20 +156,30 @@ pub async fn load_cached_sites(ctx: &AppContext) -> ApiResult<Vec<StaticSiteConf
         }
     }
 
+    let mut cached = cache.write().await;
+    if let Some(fresh) = cached
+        .as_ref()
+        .filter(|entry| entry.loaded_at.elapsed() < CACHE_TTL)
+    {
+        return Ok(fresh.sites.clone());
+    }
     let sites = load_sites(ctx).await?;
-    *cache.write().await = Some(CachedSites {
+    *cached = Some(CachedSites {
         loaded_at: Instant::now(),
         sites: sites.clone(),
     });
     Ok(sites)
 }
 
-pub async fn save_sites(
+pub(crate) async fn save_sites(
     ctx: &AppContext,
+    listeners: &mut super::static_listeners::LocalListeners,
     sites: Vec<StaticSiteConfig>,
     user_id: i32,
+    changed_key: &str,
 ) -> ApiResult<Vec<StaticSiteConfig>> {
     let sites = normalize_sites(sites)?;
+    let pending = listeners.prepare(&sites, Some(changed_key)).await?;
     let value =
         serde_json::to_string(&sites).map_err(|_| ApiError::internal("序列化静态托管配置失败"))?;
     let existing = system_settings::Entity::find()
@@ -191,6 +213,7 @@ pub async fn save_sites(
         .await?;
     }
 
+    listeners.apply(pending).await;
     invalidate_cache().await;
     Ok(sites)
 }
@@ -205,6 +228,10 @@ pub fn normalize_site(mut site: StaticSiteConfig) -> ApiResult<StaticSiteConfig>
     site.key = site.key.trim().to_ascii_lowercase();
     site.name = site.name.trim().to_string();
     site.url_path = normalize_url_path(&site.url_path)?;
+    site.local_url_path = normalize_url_path(&site.local_url_path)?;
+    if site.local_port == Some(0) {
+        return Err(ApiError::bad_request("本机端口必须在 1 到 65535 之间"));
+    }
     site.local_root = site.local_root.trim().to_string();
     site.index_file = normalize_required_relative_path(&site.index_file)?;
     site.cache_seconds = site.cache_seconds.min(31_536_000);
@@ -303,12 +330,21 @@ pub fn normalize_sites(sites: Vec<StaticSiteConfig>) -> ApiResult<Vec<StaticSite
         .collect::<ApiResult<Vec<_>>>()?;
     let mut keys = HashSet::new();
     let mut url_paths = HashSet::new();
+    let mut local_routes = HashSet::new();
     for site in &normalized {
         if !keys.insert(site.key.clone()) {
             return Err(ApiError::bad_request("静态托管站点标识不能重复"));
         }
         if !url_paths.insert(site.url_path.clone()) {
             return Err(ApiError::bad_request("静态托管 URL 路径不能重复"));
+        }
+        if let Some(port) = site.local_port {
+            if !local_routes.insert((port, &site.local_url_path)) {
+                return Err(ApiError::bad_request(format!(
+                    "本机端口 {port} 的路径 {} 已被其他站点使用",
+                    site.local_url_path
+                )));
+            }
         }
     }
     normalized.sort_by(|left, right| left.name.cmp(&right.name));
@@ -869,7 +905,11 @@ pub fn public_file_url(site: &StaticSiteConfig, relative: &str) -> String {
 
 fn normalize_url_path(path: &str) -> ApiResult<String> {
     let path = path.trim();
-    if !path.starts_with('/') || path.contains(['?', '#', '\\', '\0']) {
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || path.contains(['?', '#', '\\', '\0'])
+        || path.chars().any(char::is_control)
+    {
         return Err(ApiError::bad_request(
             "URL 路径必须以 / 开头且不能包含查询参数或反斜线",
         ));
@@ -977,6 +1017,9 @@ mod tests {
             key: key.to_string(),
             name: key.to_string(),
             url_path: url_path.to_string(),
+            local_port: None,
+            local_url_path: "/".into(),
+            local_listener_error: None,
             local_root: "storage/static-hosting/test".to_string(),
             index_file: "index.html".to_string(),
             spa_fallback: false,
@@ -1064,9 +1107,10 @@ mod tests {
 
     #[test]
     fn directory_without_index_is_listed_only_when_enabled() {
-        let root = std::env::temp_dir().join(format!("gpt-images-listing-{}", Uuid::new_v4()));
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
         fs::create_dir_all(root.join("docs/guide")).unwrap();
-        fs::write(root.join("docs/b <script>.txt"), b"hello").unwrap();
+        fs::write(root.join("docs/b & notes.txt"), b"hello").unwrap();
         fs::write(root.join("docs/.secret"), b"hidden").unwrap();
         fs::write(root.join("docs/guide/index.html"), b"guide").unwrap();
         let mut site = site("files", "/files");
@@ -1089,21 +1133,30 @@ mod tests {
             file_target(&root.join("docs/guide/index.html"))
         );
 
-        let listing = list_public_directory(&path, &relative).unwrap();
+        let mut listing = list_public_directory(&path, &relative).unwrap();
         let names = listing
             .entries
             .iter()
             .map(|entry| entry.name.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(names, vec!["guide", "b <script>.txt"]);
+        assert_eq!(names, vec!["guide", "b & notes.txt"]);
+        // Windows cannot create filenames with angle brackets. Exercise their
+        // escaping in the renderer without relying on the host filesystem.
+        listing.entries.push(DirectoryListingEntry {
+            name: "b <script>.txt".into(),
+            relative: "docs/b <script>.txt".into(),
+            is_dir: false,
+            size_bytes: 0,
+            modified: None,
+        });
 
         let html = render_directory_listing(&site, &relative, &listing);
         assert!(html.contains(r#"href="/files/docs/guide/""#));
+        assert!(html.contains(r#"href="/files/docs/b%20%26%20notes.txt""#));
         assert!(html.contains(r#"href="/files/docs/b%20%3Cscript%3E.txt""#));
         assert!(html.contains("b &lt;script&gt;.txt"));
         assert!(html.contains(r#"href="/files/""#));
         assert!(!html.contains(".secret"));
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

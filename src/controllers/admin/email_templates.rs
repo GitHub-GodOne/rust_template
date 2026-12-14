@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::{
     controllers::admin::authorize,
     errors::{ApiError, ApiResult},
-    mailers::auth::AuthMailer,
+    mailers::delivery::{self, DeliveryReceipt, MailProvider},
     models::email_templates::{self, RenderedEmailTemplate},
     responses::{self, ApiResponse, EmptyData, PageResponse},
 };
@@ -78,6 +78,7 @@ pub struct PreviewEmailTemplateParams {
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct TestSendEmailTemplateParams {
+    pub provider: Option<MailProvider>,
     pub to: String,
     pub locals: Value,
 }
@@ -298,7 +299,7 @@ pub async fn preview(
     security(("bearer_auth" = [])),
     params(("id" = i32, Path)),
     request_body = TestSendEmailTemplateParams,
-    responses((status = 200, body = ApiResponse<EmptyData>))
+    responses((status = 200, body = ApiResponse<DeliveryReceipt>))
 )]
 #[debug_handler]
 pub async fn test_send(
@@ -307,15 +308,59 @@ pub async fn test_send(
     Path(id): Path<i32>,
     Json(params): Json<TestSendEmailTemplateParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:email_template:test").await?;
-    if params.to.trim().is_empty() {
-        return Err(ApiError::bad_request("recipient email is required"));
-    }
+    deliver_template(&ctx, &auth, id, params, true).await
+}
 
-    let template = find_template(&ctx, id).await?;
-    let rendered = email_templates::render_model(&template, &params.locals);
-    AuthMailer::mail(&ctx, &rendered.into_email(params.to)).await?;
-    Ok(responses::empty())
+#[utoipa::path(
+    post, path = "/api/admin/email-templates/{id}/send", tag = "admin-email-templates",
+    security(("bearer_auth" = [])), params(("id" = i32, Path)),
+    request_body = TestSendEmailTemplateParams, responses((status = 200, body = ApiResponse<DeliveryReceipt>))
+)]
+#[debug_handler]
+pub async fn send(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+    Path(id): Path<i32>,
+    Json(params): Json<TestSendEmailTemplateParams>,
+) -> ApiResult<Response> {
+    deliver_template(&ctx, &auth, id, params, false).await
+}
+
+async fn deliver_template(
+    ctx: &AppContext,
+    auth: &auth::JWT,
+    id: i32,
+    params: TestSendEmailTemplateParams,
+    preview: bool,
+) -> ApiResult<Response> {
+    use validator::ValidateEmail;
+    authorize(ctx, auth, "system:email_template:test").await?;
+    let recipient = params.to.trim();
+    if !recipient.validate_email() {
+        return Err(ApiError::bad_request("收件邮箱格式不正确"));
+    }
+    if !params.locals.is_object() {
+        return Err(ApiError::bad_request("模板变量必须是 JSON 对象"));
+    }
+    let template = find_template(ctx, id).await?;
+    if !preview && !template.enabled {
+        return Err(ApiError::bad_request("请先启用该邮箱模板"));
+    }
+    let provider = match params.provider {
+        Some(provider) => provider,
+        None => MailProvider::configured(ctx)?,
+    };
+    let email =
+        email_templates::render_model(&template, &params.locals).into_email(recipient.to_owned());
+    let receipt = delivery::submit(ctx, provider, &email)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(template_id = id, ?provider, code = error.code(),
+            trace_id = ?crate::middleware::access_log::request_id(), "template submission failed");
+        })?;
+    tracing::info!(template_id = id, ?provider, message_id = ?receipt.message_id,
+        trace_id = ?crate::middleware::access_log::request_id(), "template accepted");
+    Ok(responses::ok(receipt))
 }
 
 async fn find_template(ctx: &AppContext, id: i32) -> ApiResult<email_templates::Model> {

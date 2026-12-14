@@ -15,15 +15,13 @@ import { useEffect } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   type SaveContentArticleParams,
-  createContentArticle,
-  fetchContentArticle,
-  fetchContentCategories,
-  updateContentArticle,
+  contentApi,
 } from "../../../api/admin/content";
 import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
+import { siteFrom, useBlogSites } from "./BlogSitesTab";
 import { MarkdownEditor } from "./MarkdownEditor";
 
 type Values = Omit<SaveContentArticleParams, "published_at"> & {
@@ -37,34 +35,42 @@ const statusOptions = [
 
 export function ArticleEditorPage() {
   const location = useLocation();
-  return <Editor key={location.pathname} />;
+  const siteId = siteFrom(new URLSearchParams(location.search));
+  return <Editor key={`${location.pathname}:${siteId}`} siteId={siteId} />;
 }
-function Editor() {
+function Editor({ siteId }: { siteId: number }) {
+  const {
+    fetchContentCategories,
+    fetchContentArticle,
+    createContentArticle,
+    updateContentArticle,
+  } = contentApi(siteId);
+  const sites = useBlogSites();
   const { id } = useParams();
   const editing = id !== undefined;
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const cache = useQueryClient();
   const user = useAuthStore((s) => s.user?.pid);
-  const draftKey = ["article-editor", user, pathname];
+  const draftKey = ["article-editor", user, pathname, siteId];
   useEffect(() => {
     cache.setQueryDefaults(["article-editor"], {
       gcTime: Number.POSITIVE_INFINITY,
     });
   }, [cache]);
   const categories = useQuery({
-    queryKey: ["admin-content-categories", "all"],
+    queryKey: ["admin-content-categories", siteId, "all"],
     queryFn: () => fetchContentCategories({ page: 1, page_size: 100 }),
   });
   const record = useQuery({
-    queryKey: ["admin-content-article", id],
+    queryKey: ["admin-content-article", siteId, id],
     queryFn: () => fetchContentArticle(Number(id)),
     enabled: editing,
   });
   const [form] = Form.useForm<Values>();
   function close() {
     cache.removeQueries({ queryKey: draftKey, exact: true });
-    navigate("/admin/system/content?tab=articles", {
+    navigate(`/admin/system/content?tab=articles&site_id=${siteId}`, {
       replace: true,
       state: { closedTab: pathname },
     });
@@ -82,8 +88,12 @@ function Editor() {
     onSuccess: async () => {
       message.success(t("文章已保存"));
       await Promise.all([
-        cache.invalidateQueries({ queryKey: ["admin-content-articles"] }),
-        cache.invalidateQueries({ queryKey: ["admin-content-article", id] }),
+        cache.invalidateQueries({
+          queryKey: ["admin-content-articles", siteId],
+        }),
+        cache.invalidateQueries({
+          queryKey: ["admin-content-article", siteId, id],
+        }),
       ]);
       close();
     },
@@ -124,6 +134,7 @@ function Editor() {
   return (
     <CrudPage
       title={editing ? t("编辑文章") : t("新增文章")}
+      extra={sites.data?.find((s) => s.id === siteId)?.name}
       breadcrumb={[t("内容管理"), editing ? t("编辑文章") : t("新增文章")]}
     >
       <Form

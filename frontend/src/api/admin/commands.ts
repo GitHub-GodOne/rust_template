@@ -16,6 +16,7 @@ export type CommandTemplateRecord = {
   timeout_seconds?: number | null;
   preview_path_template?: string | null;
   enabled: boolean;
+  run_on_startup: boolean;
   created_by?: number | null;
   updated_by?: number | null;
   created_at: string;
@@ -129,6 +130,7 @@ export type SaveCommandTemplateParams = {
   timeout_seconds?: number | null;
   preview_path_template?: string | null;
   enabled?: boolean;
+  run_on_startup?: boolean;
 };
 
 export type RunCommandParams = {

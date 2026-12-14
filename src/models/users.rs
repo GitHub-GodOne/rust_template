@@ -10,6 +10,8 @@ use super::system_settings;
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct LoginParams {
+    /// Explicit language choice on the login screen, if any.
+    pub locale: Option<super::ui_preferences::Locale>,
     pub email: String,
     pub password: String,
     /// Required when the server answers `CAPTCHA_REQUIRED`.
@@ -223,7 +225,7 @@ impl Model {
     ///
     /// When could not save the user into the DB
     pub async fn create_with_password(
-        db: &DatabaseConnection,
+        db: &impl sea_orm::TransactionTrait,
         params: &RegisterParams,
     ) -> ModelResult<Self> {
         let txn = db.begin().await?;

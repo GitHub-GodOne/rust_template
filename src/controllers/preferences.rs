@@ -4,18 +4,26 @@
 #![allow(clippy::missing_errors_doc)]
 
 use loco_rs::prelude::*;
-use sea_orm::{sea_query::OnConflict, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     errors::{ApiError, ApiResult},
-    models::{_entities::user_preferences, users},
+    models::{_entities::user_preferences, ui_preferences, users},
     responses::{self, ApiResponse, EmptyData},
 };
 
 /// Keys clients may store; extend when a new preference is introduced.
 use crate::views::home_transactions::{self, HomeTransactions};
-const ALLOWED_KEYS: &[&str] = &["dock", "ssh_commands", home_transactions::KEY];
+const BACKUP_SOURCE: &str = "backup_source";
+const ALLOWED_KEYS: &[&str] = &[
+    ui_preferences::LANGUAGE_KEY,
+    "dock",
+    "keyboard_shortcuts",
+    "ssh_commands",
+    home_transactions::KEY,
+    BACKUP_SOURCE,
+];
 const MAX_VALUE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -45,18 +53,6 @@ async fn current_user(ctx: &AppContext, auth: &auth::JWT) -> ApiResult<users::Mo
     Ok(users::Model::find_by_pid(&ctx.db, &auth.claims.pid).await?)
 }
 
-async fn find(
-    ctx: &AppContext,
-    user_id: i32,
-    key: &str,
-) -> ApiResult<Option<user_preferences::Model>> {
-    Ok(user_preferences::Entity::find()
-        .filter(user_preferences::Column::UserId.eq(user_id))
-        .filter(user_preferences::Column::PrefKey.eq(key))
-        .one(&ctx.db)
-        .await?)
-}
-
 fn record(key: &str, model: Option<user_preferences::Model>) -> PreferenceRecord {
     PreferenceRecord {
         key: key.to_string(),
@@ -83,7 +79,7 @@ pub async fn get(
 ) -> ApiResult<Response> {
     ensure_key(&key)?;
     let user = current_user(&ctx, &auth).await?;
-    let model = find(&ctx, user.id, &key).await?;
+    let model = ui_preferences::find(&ctx.db, user.id, &key).await?;
     Ok(responses::ok(record(&key, model)))
 }
 
@@ -114,34 +110,58 @@ pub async fn save(
     if value.len() > MAX_VALUE_BYTES {
         return Err(ApiError::bad_request("preference value is too large"));
     }
+    if key == "keyboard_shortcuts" {
+        let valid = params.value["enabled"].is_boolean()
+            && params.value["bindings"]
+                .as_object()
+                .is_some_and(|bindings| {
+                    bindings.values().all(|chord| {
+                        chord.is_null()
+                            || chord
+                                .as_str()
+                                .is_some_and(|s| !s.is_empty() && s.len() <= 40)
+                    })
+                });
+        if !valid {
+            return Err(ApiError::bad_request("invalid keyboard shortcut settings"));
+        }
+    }
+    if key == ui_preferences::LANGUAGE_KEY {
+        serde_json::from_value::<ui_preferences::LanguagePreference>(params.value.clone())
+            .map_err(|_| ApiError::bad_request("unsupported language preference"))?;
+    }
     if key == home_transactions::KEY
-        && !serde_json::from_value::<HomeTransactions>(params.value).is_ok_and(|pref| pref.valid())
+        && !serde_json::from_value::<HomeTransactions>(params.value.clone())
+            .is_ok_and(|pref| pref.valid())
     {
         return Err(ApiError::bad_request(
             "常用交易需要不重复的菜单编码列表 menus",
         ));
     }
     let user = current_user(&ctx, &auth).await?;
-    let saved = user_preferences::Entity::insert(user_preferences::ActiveModel {
-        user_id: Set(user.id),
-        pref_key: Set(key.clone()),
-        value: Set(value),
-        updated_at: Set(chrono::Utc::now().into()),
-        ..Default::default()
-    })
-    .on_conflict(
-        OnConflict::columns([
-            user_preferences::Column::UserId,
-            user_preferences::Column::PrefKey,
-        ])
-        .update_columns([
-            user_preferences::Column::Value,
-            user_preferences::Column::UpdatedAt,
-        ])
-        .to_owned(),
-    )
-    .exec_with_returning(&ctx.db)
-    .await?;
+    if key == BACKUP_SOURCE {
+        use crate::models::_entities::db_connections;
+        let id = params
+            .value
+            .get("connection_id")
+            .and_then(serde_json::Value::as_i64)
+            .and_then(|id| i32::try_from(id).ok())
+            .ok_or_else(|| ApiError::bad_request("请选择已保存的 PostgreSQL 连接"))?;
+        let connection = db_connections::Entity::find_by_id(id)
+            .filter(db_connections::Column::UserId.eq(user.id))
+            .filter(db_connections::Column::DbType.eq("postgres"))
+            .one(&ctx.db)
+            .await?;
+        if !connection.is_some_and(|row| {
+            row.database_name
+                .is_some_and(|name| !name.trim().is_empty())
+        }) {
+            return Err(ApiError::bad_request(
+                "请选择有明确数据库名称的 PostgreSQL 连接",
+            ));
+        }
+    }
+    let saved = ui_preferences::save(&ctx.db, user.id, &key, value).await?;
     Ok(responses::ok(record(&key, Some(saved))))
 }
 

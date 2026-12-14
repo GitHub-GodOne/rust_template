@@ -78,3 +78,13 @@
 		grid-template-columns: 1fr;
 	}
 }
+
+.tunnel-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+	column-gap: 20px;
+}
+.tunnel-grid .ant-form-item {
+	margin-bottom: 16px;
+	min-width: 0;
+}

@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   ApiOutlined,
   CheckCircleOutlined,
@@ -169,14 +170,16 @@ export function HttpClientPage() {
     queryKey: ["admin-http-client-config"],
     queryFn: fetchHttpClientConfig,
   });
-  const presetsQuery = useQuery({
-    queryKey: ["admin-http-request-presets"],
-    queryFn: () => fetchHttpRequestPresets({ page_size: 50 }),
-  });
-  const runsQuery = useQuery({
-    queryKey: ["admin-http-request-runs"],
-    queryFn: () => fetchHttpRequestRuns({ page_size: 50 }),
-  });
+  const presetsQuery = useTableQuery(
+    ["admin-http-request-presets"],
+    fetchHttpRequestPresets,
+    { page: 1, page_size: 50 },
+  );
+  const runsQuery = useTableQuery(
+    ["admin-http-request-runs"],
+    fetchHttpRequestRuns,
+    { page: 1, page_size: 50 },
+  );
   const detailQuery = useQuery({
     queryKey: ["admin-http-request-run", detailRunId],
     queryFn: () => fetchHttpRequestRun(detailRunId as number),
@@ -744,8 +747,9 @@ export function HttpClientPage() {
                 </Card>
                 <Card title={t("已保存请求")} className="admin-card">
                   <DataTable<HttpRequestPresetRecord>
-                    loading={presetsQuery.isLoading}
+                    loading={presetsQuery.isFetching}
                     columns={requestColumns}
+                    pageSource={presetsQuery.pageSource}
                     dataSource={presetsQuery.data?.items ?? []}
                     pagination={false}
                   />
@@ -759,8 +763,9 @@ export function HttpClientPage() {
             children: (
               <Card title={t("请求执行记录")} className="admin-card">
                 <DataTable<HttpRequestRunRecord>
-                  loading={runsQuery.isLoading}
+                  loading={runsQuery.isFetching}
                   columns={runColumns}
+                  pageSource={runsQuery.pageSource}
                   dataSource={runsQuery.data?.items ?? []}
                   pagination={false}
                 />

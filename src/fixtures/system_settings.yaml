@@ -799,3 +799,17 @@
   updated_by:
   created_at: "2023-11-12T12:34:56.789Z"
   updated_at: "2023-11-12T12:34:56.789Z"
+- id: 51
+  key: im.max_message_chars
+  name: 在线聊天单条消息字数上限
+  group_key: im
+  value: "5000"
+  value_type: number
+  default_value: "5000"
+  description: 可设置 1 至 100000 个字符
+  is_public: false
+  is_builtin: true
+  is_encrypted: false
+  sort_order: 200
+  created_at: "2026-12-04T00:00:00Z"
+  updated_at: "2026-12-04T00:00:00Z"

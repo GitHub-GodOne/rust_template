@@ -69,11 +69,11 @@ pub async fn list_runs(
     State(ctx): State<AppContext>,
     Query(query): Query<ProjectCliRunListQuery>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:project_cli:view").await?;
+    let actor = authorize(&ctx, &auth, "system:project_cli:view").await?;
     let page = query.page.unwrap_or(1).max(1);
     let page_size = query.page_size.unwrap_or(20).clamp(1, 100);
     Ok(responses::ok(
-        project_cli::list_runs(&ctx.db, page, page_size).await?,
+        project_cli::list_runs(&ctx.db, actor.id, page, page_size).await?,
     ))
 }
 
@@ -115,9 +115,9 @@ pub async fn get_run(
     Path(id): Path<i32>,
     Query(query): Query<ProjectCliRunQuery>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:project_cli:view").await?;
+    let actor = authorize(&ctx, &auth, "system:project_cli:view").await?;
     Ok(responses::ok(
-        project_cli::run_detail(&ctx.db, id, query.after.unwrap_or(0)).await?,
+        project_cli::run_detail(&ctx.db, actor.id, id, query.after.unwrap_or(0)).await?,
     ))
 }
 
@@ -135,6 +135,8 @@ pub async fn cancel_run(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:project_cli:run").await?;
-    Ok(responses::ok(project_cli::cancel_run(&ctx.db, id).await?))
+    let actor = authorize(&ctx, &auth, "system:project_cli:run").await?;
+    Ok(responses::ok(
+        project_cli::cancel_run(&ctx.db, actor.id, id).await?,
+    ))
 }

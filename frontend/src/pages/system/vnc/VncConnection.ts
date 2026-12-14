@@ -1,4 +1,9 @@
-import RFB from "@novnc/novnc";
+import { attachViewportTouch } from "../remote-desktop/viewportTouch";
+import RFB, { type RfbGesture } from "@novnc/novnc";
+import {
+  RemoteViewport,
+  type ViewportState,
+} from "../remote-desktop/remoteViewport";
 import type { RemoteResolution } from "./RemoteResolutionSelect";
 
 type Size = { w: number; h: number };
@@ -8,6 +13,54 @@ type Size = { w: number; h: number };
  * server capabilities, acknowledgements, rate limiting and pointer scaling.
  */
 export class VncConnection extends RFB {
+  readonly viewport: RemoteViewport;
+  view?: ViewportState;
+  private readonly touch: ReturnType<typeof attachViewportTouch>;
+
+  constructor(...args: ConstructorParameters<typeof RFB>) {
+    super(...args);
+    this._screen.style.position = "relative";
+    this._screen.style.overflow = "hidden";
+    this._canvas.style.margin = "0";
+    this._canvas.style.maxWidth = "none";
+    this.viewport = new RemoteViewport(
+      this._screen,
+      {
+        getElement: () => this._canvas,
+        getWidth: () => this._display.width,
+        getHeight: () => this._display.height,
+        getScale: () => this._display.scale,
+        scale: (value) => {
+          this._display.scale = value;
+        },
+      },
+      (state) => {
+        this.view = state;
+        this.dispatchEvent(new Event("viewportchange"));
+      },
+    );
+    this.touch = attachViewportTouch(this._screen, this.viewport);
+    this.addEventListener("disconnect", this.touch.detach, { once: true });
+    this.scaleViewport = true;
+  }
+
+  protected override _updateScale() {
+    if (this.viewport) this.viewport.layout();
+    else super._updateScale();
+  }
+
+  // noVNC recognizes direct-touch gestures on its canvas. Consume pinches
+  // locally before its default Ctrl+wheel mapping reaches the remote app.
+  protected override _handleGesture(event: RfbGesture) {
+    const { type } = event.detail;
+    if (
+      type === "pinch" ||
+      (this.touch.handled() && (type === "twodrag" || type === "twotap"))
+    )
+      return;
+    super._handleGesture(event);
+  }
+
   private fixedSize?: Size;
   private requestedSize?: Size;
   onDesktopSize?: (width: number, height: number) => void;

@@ -4,15 +4,16 @@ import {
   ReloadOutlined,
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Checkbox, Empty, Pagination, Spin, Tag } from "antd";
+import { Alert, Button, Checkbox, Empty, Spin, Tag } from "antd";
 import { useState } from "react";
 import {
-  fetchMusicMaterialLocations,
-  fetchMusicMaterials,
   type MusicTrack,
   type RadioMaterial,
+  fetchMusicMaterialLocations,
+  fetchMusicMaterials,
 } from "../../../api/admin/musicRadio";
 import { fetchUploadBrowser } from "../../../api/admin/uploads";
+import { StandardTablePagination } from "../../../components/admin/StandardTablePagination";
 import { FinderKindIcon } from "../../../components/admin/finder/FinderItems";
 import {
   FinderShell,
@@ -168,8 +169,7 @@ export function MusicMaterialBrowser({
       }
       status={t("已选 {0} 首，可跨页继续勾选", selected.size)}
       statusAside={
-        <Pagination
-          simple
+        <StandardTablePagination
           size="small"
           current={page}
           pageSize={materials.data?.page_size ?? 24}

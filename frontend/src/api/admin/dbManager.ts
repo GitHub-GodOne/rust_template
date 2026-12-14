@@ -242,7 +242,7 @@ export type SaveDbQueryParams = {
   sql_text: string;
 };
 
-export type DbExportFormat = "csv" | "json" | "sql";
+export type DbExportFormat = "xlsx" | "csv" | "json" | "sql";
 
 const base = "/admin/db-manager";
 
@@ -371,9 +371,10 @@ export function exportDbRows(
     `${base}/connections/${id}/export`,
     {
       ...rowsParams({ ...query, page: undefined, page_size: undefined }),
-      format,
+      format: format === "xlsx" ? "csv" : format,
     },
     `${query.table}.${format}`,
+    format === "xlsx" ? "xlsx" : "csv",
   );
 }
 

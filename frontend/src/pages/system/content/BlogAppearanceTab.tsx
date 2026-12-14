@@ -2,18 +2,15 @@ import { SaveOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Skeleton, Tag, message } from "antd";
 import { useState } from "react";
-import {
-  fetchBlogAppearance,
-  saveBlogAppearance,
-} from "../../../api/admin/content";
+import { contentApi } from "../../../api/admin/content";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t, tData } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import "./blog-appearance.css";
 
-const appearanceKey = ["admin-blog-appearance"];
-
-export function BlogAppearanceTab() {
+export function BlogAppearanceTab({ siteId }: { siteId: number }) {
+  const { fetchBlogAppearance, saveBlogAppearance } = contentApi(siteId);
+  const appearanceKey = ["admin-blog-appearance", siteId];
   const cache = useQueryClient();
   const canSave = useAuthStore((state) =>
     state.hasPermission("system:content_article:update"),
@@ -27,6 +24,7 @@ export function BlogAppearanceTab() {
     mutationFn: saveBlogAppearance,
     onSuccess: (data) => {
       cache.setQueryData(appearanceKey, data);
+      cache.invalidateQueries({ queryKey: ["admin-blog-sites"] });
       setDraft(undefined);
       message.success(t("博客主题已保存"));
     },
@@ -60,7 +58,9 @@ export function BlogAppearanceTab() {
               <img
                 alt=""
                 src={`/blog-themes/${encodeURIComponent(theme.id)}.webp`}
-                onError={(event) => { event.currentTarget.hidden = true; }}
+                onError={(event) => {
+                  event.currentTarget.hidden = true;
+                }}
               />
             </span>
             <span className="blog-theme-name">

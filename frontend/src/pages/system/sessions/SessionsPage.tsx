@@ -1,9 +1,10 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   LaptopOutlined,
   LogoutOutlined,
   ReloadOutlined,
 } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Input,
@@ -27,6 +28,7 @@ import type { SessionRecord } from "../../../api/profile";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { describeUserAgent } from "../../../utils/userAgent";
@@ -85,21 +87,22 @@ export function SessionsPage() {
 }
 
 function LoginSessionsView({ switcher }: { switcher: ReactNode }) {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination(20);
   const [status, setStatus] = useState("active");
   const [keyword, setKeyword] = useState("");
   const [search, setSearch] = useState("");
   const queryClient = useQueryClient();
 
-  const sessionsQuery = useQuery({
-    queryKey: ["admin-sessions", page, status, search],
-    queryFn: () =>
-      fetchSessions({
-        page,
-        page_size: 20,
-        status,
-        keyword: search || undefined,
-      }),
+  const sessionsQuery = useTableQuery(["admin-sessions"], fetchSessions, {
+    page,
+    page_size: pageSize,
+    status,
+    keyword: search || undefined,
   });
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: ["admin-sessions"] });
@@ -261,13 +264,14 @@ function LoginSessionsView({ switcher }: { switcher: ReactNode }) {
       <DataTable<SessionRecord>
         rowKey="id"
         columns={columns}
+        pageSource={sessionsQuery.pageSource}
         dataSource={sessionsQuery.data?.items ?? []}
-        loading={sessionsQuery.isLoading}
+        loading={sessionsQuery.isFetching}
         pagination={{
           current: page,
-          pageSize: 20,
+          pageSize,
           total: sessionsQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
     </CrudPage>

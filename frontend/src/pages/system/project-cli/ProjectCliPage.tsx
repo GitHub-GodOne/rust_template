@@ -1,4 +1,3 @@
-import { reportError } from "../../../utils/diagnostics";
 import {
   ArrowLeftOutlined,
   BuildOutlined,
@@ -26,7 +25,6 @@ import {
   Grid,
   Input,
   Modal,
-  Pagination,
   Segmented,
   Select,
   Spin,
@@ -53,7 +51,9 @@ import {
   runProjectCli,
 } from "../../../api/admin/projectCli";
 import { PageHeader } from "../../../components/admin/PageHeader";
+import { StandardTablePagination } from "../../../components/admin/StandardTablePagination";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 import {
   type CliValues,
   argLabel,
@@ -433,10 +433,10 @@ export function ProjectCliPage() {
           />
         )}
         {(runsQuery.data?.total ?? 0) > HISTORY_PAGE_SIZE ? (
-          <Pagination
+          <StandardTablePagination
+            showSizeChanger={false}
             className="pcli-history-pages"
             size="small"
-            simple
             current={historyPage}
             pageSize={HISTORY_PAGE_SIZE}
             total={runsQuery.data?.total ?? 0}

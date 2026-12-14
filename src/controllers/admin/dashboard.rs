@@ -368,7 +368,8 @@ async fn scheduled_task_section(
     if !viewer.can("system:scheduled_task:list") {
         return Ok(());
     }
-    let failed_runs = scheduled_task_runs::Entity::find()
+    let failed_runs = super::scheduled_tasks::visible_runs(ctx, viewer.user.id)
+        .await?
         .filter(scheduled_task_runs::Column::Status.eq("failed"))
         .filter(scheduled_task_runs::Column::CreatedAt.gte(Utc::now() - Duration::hours(24)))
         .count(&ctx.db)
@@ -396,10 +397,13 @@ async fn activity_section(
     if !viewer.can("system:log:list") {
         return Ok((None, None, None));
     }
+    let scope =
+        super::users_admin::attributed_scope(ctx, &viewer.user, operation_logs::Column::UserId)
+            .await?;
     Ok((
-        Some(activity_stats(ctx, today).await?),
-        Some(load_recent_logs(ctx).await?),
-        Some(load_activity_trend(ctx).await?),
+        Some(activity_stats(ctx, today, &scope).await?),
+        Some(load_recent_logs(ctx, &scope).await?),
+        Some(load_activity_trend(ctx, &scope).await?),
     ))
 }
 
@@ -549,9 +553,13 @@ async fn notification_overview(
 async fn activity_stats(
     ctx: &AppContext,
     today: DateTime<FixedOffset>,
+    scope: &sea_orm::Condition,
 ) -> ApiResult<DashboardActivityStats> {
-    let since_today =
-        || operation_logs::Entity::find().filter(operation_logs::Column::CreatedAt.gte(today));
+    let since_today = || {
+        operation_logs::Entity::find()
+            .filter(scope.clone())
+            .filter(operation_logs::Column::CreatedAt.gte(today))
+    };
     Ok(DashboardActivityStats {
         today_operations: since_today()
             .filter(operation_logs::Column::LogType.ne("login"))
@@ -568,8 +576,12 @@ async fn activity_stats(
     })
 }
 
-async fn load_recent_logs(ctx: &AppContext) -> ApiResult<Vec<DashboardLog>> {
+async fn load_recent_logs(
+    ctx: &AppContext,
+    scope: &sea_orm::Condition,
+) -> ApiResult<Vec<DashboardLog>> {
     let items = operation_logs::Entity::find()
+        .filter(scope.clone())
         .order_by_desc(operation_logs::Column::Id)
         .limit(RECENT_LOG_LIMIT)
         .all(&ctx.db)
@@ -589,13 +601,17 @@ async fn load_recent_logs(ctx: &AppContext) -> ApiResult<Vec<DashboardLog>> {
         .collect())
 }
 
-async fn load_activity_trend(ctx: &AppContext) -> ApiResult<Vec<DashboardTrendPoint>> {
+async fn load_activity_trend(
+    ctx: &AppContext,
+    scope: &sea_orm::Condition,
+) -> ApiResult<Vec<DashboardTrendPoint>> {
     let mut points = Vec::new();
     for offset in (0..TREND_DAYS).rev() {
         let start = local_day_start(offset);
         let end = start + Duration::days(1);
         let in_day = || {
             operation_logs::Entity::find()
+                .filter(scope.clone())
                 .filter(operation_logs::Column::CreatedAt.gte(start))
                 .filter(operation_logs::Column::CreatedAt.lt(end))
         };

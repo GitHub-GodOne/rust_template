@@ -1,11 +1,11 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use axum::{
     body::Body,
     extract::{Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     middleware::Next,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     Router as AXRouter,
 };
 use loco_rs::{app::AppContext, controller::middleware::MiddlewareLayer, Result};
@@ -70,13 +70,48 @@ async fn serve_static_site(
     let Some((site, relative)) = match_site(&sites, &decoded_path) else {
         return next.run(request).await;
     };
+    serve_target(site, &relative, request).await
+}
 
+/// A dedicated port only serves its assigned mounts. In particular, it never
+/// falls through to the administration router or the embedded frontend.
+pub(crate) fn local_router(
+    sites: tokio::sync::watch::Receiver<Arc<Vec<StaticSiteConfig>>>,
+) -> AXRouter {
+    AXRouter::new().fallback(axum::routing::get(move |request: Request| {
+        let sites = sites.borrow().clone();
+        async move {
+            let Ok(path) = percent_decode_path(request.uri().path()) else {
+                return not_found_response();
+            };
+            match match_site(&sites, &path) {
+                // Resolve relative CSS, scripts and images inside the mount when
+                // the visitor opens /manual instead of /manual/.
+                Some((_, relative))
+                    if relative.is_empty() && !request.uri().path().ends_with('/') =>
+                {
+                    let mut location = format!("{}/", request.uri().path());
+                    if let Some(query) = request.uri().query() {
+                        location.push('?');
+                        location.push_str(query);
+                    }
+                    Redirect::permanent(&location).into_response()
+                }
+                Some((site, relative)) => serve_target(site, &relative, request).await,
+                None => not_found_response(),
+            }
+        }
+    }))
+}
+
+async fn serve_target(site: &StaticSiteConfig, relative: &str, request: Request) -> Response {
+    let decoded_path = request.uri().path();
     let accepts_html = request
         .headers()
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.contains("text/html"));
-    let resolved = resolve_public_target(site, &relative, accepts_html);
+    let resolved = resolve_public_target(site, relative, accepts_html);
     // 先校验访问密码，再区分文件是否存在，避免未授权访问者探测受保护目录的内容。
     let resolved_path = match &resolved {
         Ok(Some(PublicTarget::File(path) | PublicTarget::Directory { path, .. })) => {
@@ -84,7 +119,7 @@ async fn serve_static_site(
         }
         _ => None,
     };
-    let protected = match check_access(site, &relative, resolved_path, request.headers()).await {
+    let protected = match check_access(site, relative, resolved_path, request.headers()).await {
         Ok(protected) => protected,
         Err(response) => return response,
     };

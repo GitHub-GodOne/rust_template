@@ -5,6 +5,7 @@ pub mod data_manager;
 pub mod errors;
 pub mod i18n;
 pub mod initializers;
+pub mod journal;
 pub mod mailers;
 pub mod middleware;
 pub mod models;

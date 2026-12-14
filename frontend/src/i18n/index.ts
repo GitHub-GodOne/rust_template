@@ -11,19 +11,53 @@ export const LOCALES: { value: Locale; label: string; short: string }[] = [
   { value: "en-US", label: "English", short: "EN" },
 ];
 
-const storageKey = "gpt-images-admin-locale";
+const preferencePrefix = "gpt-images-admin-locale:";
+const guestKey = preferencePrefix + "guest";
 const english: Record<string, string> = en;
 
+function asLocale(value: unknown): Locale | undefined {
+  return value === "en-US" || value === "zh-CN" ? value : undefined;
+}
+
+export function browserLocale(): Locale {
+  if (typeof navigator === "undefined") return "zh-CN";
+  for (const language of [...(navigator.languages ?? []), navigator.language]) {
+    if (/^zh(?:-|$)/i.test(language)) return "zh-CN";
+    if (/^en(?:-|$)/i.test(language)) return "en-US";
+  }
+  return "en-US";
+}
+
+// A guest's deliberate choice belongs only to this login tab. It is consumed
+// once by a successful login, never inferred from the browser default.
+export function guestChoice(): Locale | undefined {
+  return asLocale(sessionStorage.getItem(guestKey));
+}
+
+export function clearGuestChoice() {
+  sessionStorage.removeItem(guestKey);
+}
+
 function detectLocale(): Locale {
-  if (typeof window === "undefined") {
-    return "zh-CN";
+  if (typeof window === "undefined") return "zh-CN";
+  try {
+    if (
+      !["/login", "/setup"].includes(window.location.pathname) &&
+      localStorage.getItem("gpt-images-admin-token")
+    ) {
+      const user = JSON.parse(
+        localStorage.getItem("gpt-images-admin-user") ?? "null",
+      );
+      if (typeof user?.pid === "string")
+        return (
+          asLocale(localStorage.getItem(preferencePrefix + user.pid)) ??
+          browserLocale()
+        );
+    }
+    return guestChoice() ?? browserLocale();
+  } catch {
+    return browserLocale();
   }
-  const stored = window.localStorage?.getItem(storageKey);
-  if (stored === "zh-CN" || stored === "en-US") {
-    return stored;
-  }
-  const preferred = window.navigator?.language ?? "zh-CN";
-  return preferred.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
 }
 
 export const locale: Locale = detectLocale();
@@ -56,10 +90,14 @@ export function tData(text?: string | null): string {
   return isEnglish ? (english[text] ?? text) : text;
 }
 
-export function setLocale(next: Locale) {
-  if (next === locale) {
-    return;
-  }
-  window.localStorage.setItem(storageKey, next);
-  window.location.reload();
+export function applyAccountLocale(pid: string, saved?: Locale | null) {
+  const preference = asLocale(saved);
+  if (preference) localStorage.setItem(preferencePrefix + pid, preference);
+  else localStorage.removeItem(preferencePrefix + pid);
+  if ((preference ?? browserLocale()) !== locale) window.location.reload();
+}
+
+export function chooseGuestLocale(next: Locale) {
+  sessionStorage.setItem(guestKey, next);
+  if (next !== locale) window.location.reload();
 }

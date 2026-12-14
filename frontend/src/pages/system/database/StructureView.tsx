@@ -11,7 +11,6 @@ import {
   Button,
   Space,
   Spin,
-  Table,
   Tabs,
   Tag,
   Typography,
@@ -25,6 +24,7 @@ import {
   type DbType,
   fetchDbStructure,
 } from "../../../api/admin/dbManager";
+import { DataTable } from "../../../components/admin/DataTable";
 import { t } from "../../../i18n";
 import { SqlEditor } from "./SqlEditor";
 
@@ -208,7 +208,7 @@ export function StructureView({
                   key: "columns",
                   label: t("字段（{0}）", structure.columns.length),
                   children: (
-                    <Table<DbColumn>
+                    <DataTable<DbColumn>
                       size="small"
                       rowKey="name"
                       columns={columnColumns}
@@ -222,7 +222,7 @@ export function StructureView({
                   key: "indexes",
                   label: t("索引（{0}）", structure.indexes.length),
                   children: (
-                    <Table<DbIndex>
+                    <DataTable<DbIndex>
                       size="small"
                       rowKey="name"
                       columns={indexColumns}
@@ -235,7 +235,7 @@ export function StructureView({
                   key: "foreign-keys",
                   label: t("外键（{0}）", structure.foreign_keys.length),
                   children: (
-                    <Table<DbForeignKey>
+                    <DataTable<DbForeignKey>
                       size="small"
                       rowKey="name"
                       columns={foreignKeyColumns}

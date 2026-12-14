@@ -2,14 +2,10 @@ import {
   ArrowLeftOutlined,
   CommentOutlined,
   EditOutlined,
-  FolderOpenOutlined,
   MessageOutlined,
   MoreOutlined,
-  PictureOutlined,
   PlusOutlined,
   SearchOutlined,
-  SendOutlined,
-  SmileOutlined,
   TeamOutlined,
   UserAddOutlined,
 } from "@ant-design/icons";
@@ -22,7 +18,6 @@ import {
   Empty,
   Input,
   Popconfirm,
-  Popover,
   Progress,
   Space,
   Spin,
@@ -31,12 +26,9 @@ import {
   Typography,
   message as toast,
 } from "antd";
-import type { TextAreaRef } from "antd/es/input/TextArea";
 import {
-  type ClipboardEvent,
   type DragEvent,
   Fragment,
-  type KeyboardEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -44,7 +36,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   IM_CONVERSATIONS_KEY,
   IM_EVENT,
@@ -68,16 +60,17 @@ import {
 import { t } from "../../../i18n";
 import { createClientId } from "../../../utils/clientId";
 import { reportError, showValidationHint } from "../../../utils/diagnostics";
+import { useWorkspaceViewport } from "../../../layouts/useWorkspaceViewport";
+import { useConversationDraft } from "./imDraft";
+import { ImComposer } from "./ImComposer";
+import { ConversationDivider } from "./ConversationDivider";
+import { useShortcut } from "../../../layouts/shortcuts/ShortcutProvider";
+import { useAuthStore } from "../../../stores/auth";
 import { ContactPicker, ImAvatar, MessageBody } from "./ImParts";
 import { dividerTime, listTime, messagePreview, systemText } from "./imFormat";
 import "./im.css";
 
 const PAGE_SIZE = 50;
-const EMOJI =
-  "😀 😁 😂 🤣 😊 😍 😘 😎 🤔 😅 😭 😡 😴 🙄 😮 🥳 👍 👎 👏 🙏 💪 👌 🤝 🎉 ❤️ 💔 🔥 ✨ 🌹 ☕ 🍺 🎂 ✅ ❌ ⭐ 📌 📎 ⏰ 💡 🚀".split(
-    " ",
-  );
-
 function errorText(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
 }
@@ -99,6 +92,14 @@ type ChatPaneProps = {
   onActivity: () => void;
 };
 
+function ConversationPreview({ conversation }: { conversation: ImConversation }) {
+  const { text } = useConversationDraft(conversation.viewer_id, conversation.id);
+  return <span className="im-conversation-preview">
+    {text.trim() ? <><span className="im-draft-label">[{t("草稿")}]</span> {text.trim()}</> :
+      messagePreview(conversation.last_message, conversation)}
+  </span>;
+}
+
 function ChatPane({
   conversation,
   detail,
@@ -113,14 +114,9 @@ function ChatPane({
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [dragging, setDragging] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<TextAreaRef>(null);
-  const imageInputRef = useRef<HTMLInputElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const stickToBottom = useRef(true);
   const keepOffset = useRef<number | null>(null);
   const lastIdRef = useRef<number>();
@@ -214,6 +210,13 @@ function ChatPane({
     if (list && stickToBottom.current) list.scrollTop = list.scrollHeight;
   }, []);
 
+  useLayoutEffect(() => {
+    if (!listRef.current) return;
+    const observer = new ResizeObserver(scrollToBottomIfStuck);
+    observer.observe(listRef.current);
+    return () => observer.disconnect();
+  }, [scrollToBottomIfStuck]);
+
   const loadOlder = async () => {
     const first = messages[0]?.id;
     if (!first || loadingOlder || !hasMore) return;
@@ -242,20 +245,16 @@ function ChatPane({
     if (list.scrollTop < 40) void loadOlder();
   };
 
-  const sendDraft = async () => {
-    if (!draft.trim() || sending) return;
-    setSending(true);
+  const sendDraft = async (draft: string) => {
     try {
       const sent = await sendImText(id, draft);
       stickToBottom.current = true;
       merge([sent]);
-      setDraft("");
       onActivity();
+      return true;
     } catch (error) {
       reportError(errorText(error, t("发送失败")), error);
-    } finally {
-      setSending(false);
-      inputRef.current?.focus();
+      return false;
     }
   };
 
@@ -280,41 +279,11 @@ function ChatPane({
     onActivity();
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.nativeEvent.isComposing
-    ) {
-      event.preventDefault();
-      void sendDraft();
-    }
-  };
-
-  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = Array.from(event.clipboardData.files);
-    if (files.length > 0) {
-      event.preventDefault();
-      void sendFiles(files);
-    }
-  };
-
   const handleDrop = (event: DragEvent<HTMLElement>) => {
     event.preventDefault();
     setDragging(false);
     const files = Array.from(event.dataTransfer.files);
     if (files.length > 0) void sendFiles(files);
-  };
-
-  const insertEmoji = (emoji: string) => {
-    const area = inputRef.current?.resizableTextArea?.textArea;
-    const start = area?.selectionStart ?? draft.length;
-    const end = area?.selectionEnd ?? draft.length;
-    setDraft(`${draft.slice(0, start)}${emoji}${draft.slice(end)}`);
-    window.requestAnimationFrame(() => {
-      area?.focus();
-      area?.setSelectionRange(start + emoji.length, start + emoji.length);
-    });
   };
 
   const peer = detail?.members.find((member) => member.user_id !== viewerId);
@@ -454,99 +423,7 @@ function ChatPane({
           ))}
         </div>
       ) : null}
-      <footer className="im-composer">
-        <div className="im-tools">
-          <Popover
-            trigger="click"
-            placement="topLeft"
-            content={
-              <div className="im-emoji-grid">
-                {EMOJI.map((emoji) => (
-                  <button
-                    type="button"
-                    key={emoji}
-                    onClick={() => insertEmoji(emoji)}
-                  >
-                    {emoji}
-                  </button>
-                ))}
-              </div>
-            }
-          >
-            <Tooltip title={t("表情")}>
-              <Button
-                type="text"
-                icon={<SmileOutlined />}
-                aria-label={t("表情")}
-              />
-            </Tooltip>
-          </Popover>
-          <Tooltip title={t("发送图片")}>
-            <Button
-              type="text"
-              icon={<PictureOutlined />}
-              aria-label={t("发送图片")}
-              onClick={() => imageInputRef.current?.click()}
-            />
-          </Tooltip>
-          <Tooltip title={t("发送文件")}>
-            <Button
-              type="text"
-              icon={<FolderOpenOutlined />}
-              aria-label={t("发送文件")}
-              onClick={() => fileInputRef.current?.click()}
-            />
-          </Tooltip>
-          <input
-            ref={imageInputRef}
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            onChange={(event) => {
-              const files = Array.from(event.target.files ?? []);
-              event.target.value = "";
-              void sendFiles(files);
-            }}
-          />
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            hidden
-            onChange={(event) => {
-              const files = Array.from(event.target.files ?? []);
-              event.target.value = "";
-              void sendFiles(files);
-            }}
-          />
-        </div>
-        <Input.TextArea
-          ref={inputRef}
-          className="im-input"
-          value={draft}
-          variant="borderless"
-          autoSize={{ minRows: 2, maxRows: 6 }}
-          maxLength={5000}
-          placeholder={t(
-            "输入消息，Enter 发送，Shift+Enter 换行；可粘贴或拖入图片和文件",
-          )}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-        />
-        <div className="im-send">
-          <Button
-            type="primary"
-            icon={<SendOutlined />}
-            loading={sending}
-            disabled={!draft.trim()}
-            onClick={() => void sendDraft()}
-          >
-            {t("发送")}
-          </Button>
-        </div>
-      </footer>
+      <ImComposer viewer={viewerId} conversation={id} limit={detail?.max_message_chars} onSend={sendDraft} onFiles={sendFiles} />
       {dragging ? (
         <div className="im-drop-hint">{t("松开即可发送文件")}</div>
       ) : null}
@@ -731,6 +608,7 @@ function ConversationSettings({
 }
 
 export function ImPage() {
+  const user = useAuthStore(state => state.user?.pid);
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const activeId = Number(params.get("c")) || undefined;
@@ -741,7 +619,17 @@ export function ImPage() {
   const [groupSeed, setGroupSeed] = useState<number[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [creating, setCreating] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
+  // Compact touch devices requesting desktop sites use a wider viewport elsewhere in the admin.
+  useLayoutEffect(() => {
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    if (!meta || meta.content.includes("width=device-width")) return;
+    const previous = meta.content;
+    meta.content = "width=device-width, initial-scale=1, viewport-fit=cover";
+    return () => { meta.content = previous; };
+  }, []);
+  const rootRef = useWorkspaceViewport();
+  useShortcut("chatNew", () => setPicker("direct"));
 
   const setActive = useCallback(
     (id?: number) => {
@@ -759,22 +647,10 @@ export function ImPage() {
   const detail = useQuery({
     queryKey: ["im-conversation", activeId],
     queryFn: () => fetchImConversation(activeId as number),
+    refetchInterval: 60_000,
     enabled: Boolean(activeId),
     retry: false,
   });
-
-  // The chat fills the space below the admin header.
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const measure = () => {
-      const top = Math.max(0, root.getBoundingClientRect().top);
-      root.style.setProperty("--im-top", `${Math.round(top)}px`);
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
 
   useEffect(() => {
     const handle = (event: Event) => {
@@ -851,8 +727,10 @@ export function ImPage() {
 
   return (
     <div ref={rootRef} className={`im-page${activeId ? " has-active" : ""}`}>
-      <aside className="im-sidebar">
+      <aside id="im-friends" className="im-sidebar">
         <div className="im-sidebar-head">
+          <Button className="im-back" type="text" icon={<ArrowLeftOutlined />}
+            aria-label={t("退出在线聊天")} onClick={() => navigate("/admin/dashboard")} />
           <Input
             allowClear
             prefix={<SearchOutlined />}
@@ -922,9 +800,7 @@ export function ImPage() {
                       {listTime(item.last_message_at ?? item.created_at)}
                     </span>
                   </span>
-                  <span className="im-conversation-preview">
-                    {messagePreview(item.last_message, item)}
-                  </span>
+                  <ConversationPreview conversation={item} />
                 </span>
               </button>
             ))
@@ -936,6 +812,7 @@ export function ImPage() {
           </div>
         ) : null}
       </aside>
+      {user && <ConversationDivider key={user} user={user} root={rootRef} />}
       <main className="im-main">
         {active ? (
           <ChatPane

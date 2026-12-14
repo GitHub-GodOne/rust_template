@@ -1,6 +1,8 @@
 import { tData } from "../../i18n";
+import type { ExportFormat } from "../../utils/tableExport/workbook";
 import { type ApiResponse, unwrap } from "../auth";
 import { apiClient } from "../client";
+import { downloadCsv } from "../download";
 import type { PageResponse } from "./users";
 
 export type LogRecord = {
@@ -110,32 +112,13 @@ export async function saveAuditSettings(payload: SaveAuditSettings) {
   return translateAuditSettings(unwrap(response.data));
 }
 
-/** File name from `Content-Disposition`, if the server sent one. */
-export function filenameFromDisposition(value?: string | null) {
-  const match = value?.match(/filename="?([^";]+)"?/i);
-  return match?.[1];
-}
-
-/** Downloads the logs matching `filters` as CSV; returns the row count. */
-export async function exportLogs(filters: LogFilters) {
-  const response = await apiClient.get<Blob>("/admin/logs/export", {
-    params: filters,
-    responseType: "blob",
-    // Large exports stream for a while.
-    timeout: 5 * 60_000,
-  });
-  const name =
-    filenameFromDisposition(response.headers["content-disposition"]) ??
-    "operation-logs.csv";
-  const url = window.URL.createObjectURL(response.data);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  window.URL.revokeObjectURL(url);
-  return Number(response.headers["x-total-count"] ?? 0);
+export function exportLogs(filters: LogFilters, format: ExportFormat = "csv") {
+  return downloadCsv(
+    "/admin/logs/export",
+    { ...filters },
+    "operation-logs.csv",
+    format,
+  );
 }
 
 export type CleanupResult = {

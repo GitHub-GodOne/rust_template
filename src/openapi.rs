@@ -1,5 +1,15 @@
 #![allow(clippy::large_stack_frames)]
 
+use crate::{
+    controllers::admin::blog_sites::{BlogSite, SaveBlogSite},
+    journal::{
+        controllers::journal::{ArticleDetail, PendingComment, SiteInfo},
+        models::{
+            articles::{ArchiveItem, Card, Category, Journal},
+            comments::{Comment, Submission},
+        },
+    },
+};
 use utoipa::OpenApi;
 
 use crate::{
@@ -143,6 +153,7 @@ use crate::{
             ResendVerificationParams, ResetParams,
         },
     },
+    mailers::delivery::{DeliveryReceipt, MailProvider},
     models::{email_templates::RenderedEmailTemplate, users::LoginParams},
     responses::{ApiResponse, EmptyData, PageParams, PageResponse},
     services::certificates::{
@@ -162,8 +173,42 @@ use crate::{
     },
 };
 
+struct BlogServers;
+impl utoipa::Modify for BlogServers {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityScheme};
+        use utoipa::openapi::server::{ServerBuilder, ServerVariableBuilder};
+        api.components
+            .get_or_insert_with(Default::default)
+            .add_security_scheme(
+                "bearer_auth",
+                SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+            );
+        let server = ServerBuilder::new()
+            .url("{blogOrigin}")
+            .description(Some("博客公开地址，使用站点实际域名或端口"))
+            .parameter(
+                "blogOrigin",
+                ServerVariableBuilder::new().default_value("http://localhost:5160"),
+            )
+            .build();
+        for item in api.paths.paths.values_mut() {
+            for operation in [&mut item.get, &mut item.post].into_iter().flatten() {
+                if operation
+                    .tags
+                    .as_ref()
+                    .is_some_and(|tags| tags.iter().any(|t| t == "blog-public"))
+                {
+                    operation.servers = Some(vec![server.clone()]);
+                }
+            }
+        }
+    }
+}
+
 #[derive(OpenApi)]
 #[openapi(
+    modifiers(&BlogServers),
     paths(
         crate::controllers::auth::login,
         crate::controllers::auth::refresh,
@@ -206,6 +251,8 @@ use crate::{
         crate::controllers::admin::departments::update,
         crate::controllers::admin::departments::delete,
         crate::controllers::admin::data_scopes::list,
+        crate::controllers::admin::resource_visibility::list,
+        crate::controllers::admin::resource_visibility::save,
         crate::controllers::admin::menus::list,
         crate::controllers::admin::menus::get,
         crate::controllers::admin::menus::create,
@@ -290,6 +337,7 @@ use crate::{
         crate::controllers::admin::email_templates::delete,
         crate::controllers::admin::email_templates::preview,
         crate::controllers::admin::email_templates::test_send,
+        crate::controllers::admin::email_templates::send,
         crate::controllers::admin::chat_messages::list,
         crate::controllers::admin::chat_messages::get,
         crate::controllers::admin::chat_messages::create,
@@ -527,6 +575,18 @@ use crate::{
         crate::controllers::admin::content::create_category,
         crate::controllers::admin::content::update_category,
         crate::controllers::admin::content::delete_category,
+        crate::controllers::admin::blog_sites::list,
+        crate::controllers::admin::blog_sites::create,
+        crate::controllers::admin::blog_sites::update,
+        crate::controllers::admin::blog_sites::delete,
+        crate::journal::controllers::journal::settings,
+        crate::journal::controllers::journal::listing,
+        crate::journal::controllers::journal::detail,
+        crate::journal::controllers::journal::archive,
+        crate::journal::controllers::journal::submit,
+        crate::journal::controllers::feed::rss,
+        crate::journal::controllers::feed::sitemap,
+        crate::journal::controllers::feed::robots,
         crate::controllers::admin::blog::get_appearance,
         crate::controllers::admin::blog::save_appearance,
         crate::controllers::admin::blog::list_comments,
@@ -623,6 +683,8 @@ use crate::{
         SaveEmailTemplateParams,
         PreviewEmailTemplateParams,
         TestSendEmailTemplateParams,
+        DeliveryReceipt,
+        MailProvider,
         ChatMessageQueryParams,
         ChatAttachmentParams,
         SaveChatMessageParams,
@@ -897,6 +959,8 @@ use crate::{
         ContentCategoryRecord,
         SaveContentCategoryParams,
         ContentArticleQueryParams,
+        BlogSite, SaveBlogSite, ApiResponse<BlogSite>, ApiResponse<Vec<BlogSite>>,
+        SiteInfo, ArticleDetail, PendingComment, ArchiveItem, Journal, Card, Category, Comment, Submission,
         BlogTheme,
         BlogAppearance,
         SaveBlogAppearance,
@@ -993,6 +1057,7 @@ use crate::{
         ApiResponse<MessageRecord>,
         ApiResponse<CopyChatMessageRecord>,
         ApiResponse<RenderedEmailTemplate>,
+        ApiResponse<DeliveryReceipt>,
         ApiResponse<DictTypeRecord>,
         ApiResponse<PageResponse<DictTypeRecord>>,
         ApiResponse<Vec<DictItemRecord>>,
@@ -1152,7 +1217,8 @@ use crate::{
         (name = "admin-monitoring", description = "Admin monitoring endpoints"),
         (name = "admin-work-orders", description = "Admin work order endpoints"),
         (name = "admin-payments", description = "Admin payment management endpoints"),
-        (name = "admin-content", description = "Admin content management endpoints")
+        (name = "blog-public",description="博客读者接口，使用所选站点的公开地址及端口。无需登录，服务端按监听端口隔离，不接受 site_id 切换站点。"),
+        (name = "admin-content", description = "后台博客站点、栏目、文章、主题与评论管理。站点管理限超级管理员。其余接口使用查询参数 site_id，省略时仅访问默认站点 1。")
     )
 )]
 pub struct ApiDoc;

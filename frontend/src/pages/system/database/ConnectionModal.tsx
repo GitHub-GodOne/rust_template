@@ -97,6 +97,7 @@ export function ConnectionModal({
   open,
   editing,
   groups,
+  postgresOnly = false,
   onClose,
   onSaved,
 }: {
@@ -104,6 +105,7 @@ export function ConnectionModal({
   editing?: DbConnection | null;
   /** Existing group names, offered in the group field. */
   groups: string[];
+  postgresOnly?: boolean;
   onClose: () => void;
   onSaved: (connection: DbConnection) => void;
 }) {
@@ -207,6 +209,7 @@ export function ConnectionModal({
       <Form<FormValues> form={form} layout="vertical" requiredMark={false}>
         <Form.Item name="db_type" label={t("数据库类型")}>
           <Radio.Group
+            disabled={postgresOnly}
             optionType="button"
             buttonStyle="solid"
             options={(Object.keys(DB_TYPE_LABELS) as DbType[]).map((value) => ({
@@ -295,10 +298,23 @@ export function ConnectionModal({
                 <Form.Item
                   name="database_name"
                   label={t("默认数据库")}
+                  rules={
+                    postgresOnly
+                      ? [
+                          {
+                            required: true,
+                            whitespace: true,
+                            message: t("请填写目标数据库名称"),
+                          },
+                        ]
+                      : []
+                  }
                   extra={
-                    dbType === "postgres"
-                      ? t("留空时连接 postgres 库")
-                      : t("留空时不指定默认库")
+                    postgresOnly
+                      ? undefined
+                      : dbType === "postgres"
+                        ? t("留空时连接 postgres 库")
+                        : t("留空时不指定默认库")
                   }
                 >
                   <Input />

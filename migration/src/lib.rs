@@ -64,6 +64,10 @@ mod m20261121_000055_music_radio;
 mod m20261122_000056_upload_bucket_keys;
 mod m20261203_000057_blog_article_views;
 mod m20261203_000058_blog_preferences_and_comments;
+mod m20261204_000059_resource_visibility;
+mod m20261208_000060_rathole_activation;
+mod m20261208_000061_command_run_on_startup;
+mod m20261215_000062_blog_sites;
 
 pub struct Migrator;
 
@@ -130,6 +134,10 @@ impl MigratorTrait for Migrator {
             Box::new(m20261122_000056_upload_bucket_keys::Migration),
             Box::new(m20261203_000057_blog_article_views::Migration),
             Box::new(m20261203_000058_blog_preferences_and_comments::Migration),
+            Box::new(m20261204_000059_resource_visibility::Migration),
+            Box::new(m20261208_000060_rathole_activation::Migration),
+            Box::new(m20261208_000061_command_run_on_startup::Migration),
+            Box::new(m20261215_000062_blog_sites::Migration),
             // inject-above (do not remove this comment)
         ]
     }

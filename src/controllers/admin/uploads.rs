@@ -11,7 +11,7 @@ use futures_util::TryStreamExt;
 use loco_rs::prelude::*;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, IntoActiveModel, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, Set, TransactionTrait,
+    QueryFilter, QueryOrder, QuerySelect, QueryTrait, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -575,11 +575,13 @@ pub async fn list(
     State(ctx): State<AppContext>,
     Query(params): Query<UploadQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:upload:list").await?;
+    let actor = authorize(&ctx, &auth, "system:upload:list").await?;
 
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = upload_files::Entity::find().order_by_desc(upload_files::Column::Id);
+    let mut query = visible_files(&ctx, &actor)
+        .await?
+        .order_by_desc(upload_files::Column::Id);
 
     if let Some(keyword) = params.keyword.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(
@@ -656,8 +658,8 @@ pub async fn get(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:upload:detail").await?;
-    let file = find_file(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:upload:detail").await?;
+    let file = find_visible_file(&ctx, &actor, id).await?;
     Ok(responses::ok(UploadRecord::from(file)))
 }
 
@@ -806,6 +808,8 @@ pub async fn import_object(
     let user = authorize(&ctx, &auth, "system:upload:create").await?;
     validate_visibility(params.visibility.as_deref())?;
     let object_key = storage::normalize_object_key(&params.object_key)?;
+    let (profile, bucket) =
+        storage_profiles::resolve_bucket(&ctx, &user, Some(params.storage_bucket_id)).await?;
     if upload_files::Entity::find()
         .filter(upload_files::Column::Status.eq("active"))
         .filter(upload_files::Column::StorageBucketId.eq(params.storage_bucket_id))
@@ -817,8 +821,6 @@ pub async fn import_object(
         return Err(ApiError::bad_request("object already imported"));
     }
 
-    let (profile, bucket) =
-        storage_profiles::resolve_bucket(&ctx, &user, Some(params.storage_bucket_id)).await?;
     let file = import_external_object(
         &ctx,
         &user,
@@ -1142,7 +1144,7 @@ pub async fn update(
     let user = authorize(&ctx, &auth, "system:upload:update").await?;
     validate_visibility(params.visibility.as_deref())?;
     validate_status(params.status.as_deref())?;
-    let file = find_file(&ctx, id).await?;
+    let file = find_visible_file(&ctx, &user, id).await?;
     if file.storage == "s3_compatible"
         && params
             .status
@@ -1195,7 +1197,7 @@ pub async fn delete(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:upload:delete").await?;
-    let file = find_file(&ctx, id).await?;
+    let file = find_visible_file(&ctx, &user, id).await?;
     let original_name = file.original_name.clone();
     let location = if file.storage == "s3_compatible" {
         if file.storage_bucket_id.is_none() {
@@ -1341,7 +1343,7 @@ pub async fn download(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:upload:download").await?;
-    let file = find_file(&ctx, id).await?;
+    let file = find_visible_file(&ctx, &actor, id).await?;
     if file.status != "active" {
         return Err(ApiError::bad_request("file is not active"));
     }
@@ -1384,7 +1386,7 @@ pub async fn preview(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:upload:download").await?;
-    let file = find_file(&ctx, id).await?;
+    let file = find_visible_file(&ctx, &actor, id).await?;
     if file.status != "active" {
         return Err(ApiError::bad_request("file is not active"));
     }
@@ -1459,7 +1461,7 @@ pub async fn read_content(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:upload:update").await?;
-    let file = find_file(&ctx, id).await?;
+    let file = find_visible_file(&ctx, &actor, id).await?;
     ensure_editable_upload(&file)?;
     let (profile, bucket) = file_storage_location(&ctx, &actor, &file).await?;
     let (content, size_bytes, updated_at) =
@@ -2010,7 +2012,7 @@ async fn lock_stored_file(
     storage_profiles_entity::Model,
     storage_buckets::Model,
 )> {
-    let snapshot = find_file(ctx, id).await?;
+    let snapshot = find_visible_file(ctx, actor, id).await?;
     let (profile, bucket) = file_storage_location(ctx, actor, &snapshot).await?;
     let txn = ctx.db.begin().await?;
     let file = upload_files::Entity::find_by_id(id)
@@ -2027,6 +2029,47 @@ async fn lock_stored_file(
         return Err(ApiError::bad_request("素材的远程存储位置已更改"));
     }
     Ok((txn, file, profile, bucket))
+}
+
+/// Catalog metadata follows the same tenant boundary as the storage bucket.
+pub(super) async fn visible_files(
+    ctx: &AppContext,
+    actor: &crate::models::users::Model,
+) -> ApiResult<sea_orm::Select<upload_files::Entity>> {
+    use crate::models::rbac::{self, EffectiveDataScope};
+    let query = upload_files::Entity::find();
+    let legacy = Condition::all()
+        .add(upload_files::Column::StorageBucketId.is_null())
+        .add(upload_files::Column::UploaderId.eq(actor.id));
+    match rbac::resolve_data_scope(&ctx.db, actor).await? {
+        EffectiveDataScope::All => Ok(query),
+        EffectiveDataScope::Department { tenant_id, .. }
+        | EffectiveDataScope::Tenant { tenant_id } => {
+            let buckets = storage_buckets::Entity::find()
+                .select_only()
+                .column(storage_buckets::Column::Id)
+                .filter(storage_buckets::Column::TenantId.eq(tenant_id));
+            Ok(query.filter(
+                Condition::any()
+                    .add(legacy)
+                    .add(upload_files::Column::StorageBucketId.in_subquery(buckets.into_query())),
+            ))
+        }
+        _ => Ok(query.filter(legacy)),
+    }
+}
+
+async fn find_visible_file(
+    ctx: &AppContext,
+    actor: &crate::models::users::Model,
+    id: i32,
+) -> ApiResult<upload_files::Model> {
+    visible_files(ctx, actor)
+        .await?
+        .filter(upload_files::Column::Id.eq(id))
+        .one(&ctx.db)
+        .await?
+        .ok_or_else(|| ApiError::not_found("file not found"))
 }
 
 async fn find_file(ctx: &AppContext, id: i32) -> ApiResult<upload_files::Model> {

@@ -3,7 +3,7 @@
 use loco_rs::prelude::*;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    Set,
+    QuerySelect, QueryTrait, Set, TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
 
@@ -178,9 +178,11 @@ pub async fn create(
     Json(params): Json<CreateUserParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:user:create").await?;
-    let tenant_id = resolve_user_tenant(&ctx, &actor, params.tenant_id).await?;
+    let scope = rbac::resolve_data_scope(&ctx.db, &actor).await?;
+    let tenant_id = resolve_user_tenant(&scope, params.tenant_id)?;
+    let txn = ctx.db.begin().await?;
     let mut user = crate::models::users::Model::create_with_password(
-        &ctx.db,
+        &txn,
         &RegisterParams {
             name: params.name,
             email: params.email,
@@ -190,7 +192,19 @@ pub async fn create(
     .await?;
     let mut active = user.into_active_model();
     active.tenant_id = Set(tenant_id);
-    user = active.update(&ctx.db).await?;
+    if let EffectiveDataScope::Department { department_id, .. } = scope {
+        active.current_department_id = Set(Some(department_id));
+        user_departments::ActiveModel {
+            user_id: Set(*active.id.as_ref()),
+            department_id: Set(department_id),
+            is_primary: Set(true),
+            ..Default::default()
+        }
+        .insert(&txn)
+        .await?;
+    }
+    user = active.update(&txn).await?;
+    txn.commit().await?;
 
     Ok(responses::ok(UserRecord::from(user)))
 }
@@ -214,7 +228,10 @@ pub async fn update(
     let actor = authorize(&ctx, &auth, "system:user:update").await?;
     let user = find_user(&ctx, id).await?;
     assert_user_visible(&ctx, &actor, &user).await?;
-    let tenant_id = resolve_user_tenant(&ctx, &actor, params.tenant_id).await?;
+    let tenant_id = resolve_user_tenant(
+        &rbac::resolve_data_scope(&ctx.db, &actor).await?,
+        params.tenant_id,
+    )?;
 
     let mut active = user.into_active_model();
     active.name = Set(params.name);
@@ -404,9 +421,10 @@ pub async fn save_departments(
     )
     .await?;
 
+    let txn = ctx.db.begin().await?;
     user_departments::Entity::delete_many()
         .filter(user_departments::Column::UserId.eq(id))
-        .exec(&ctx.db)
+        .exec(&txn)
         .await?;
 
     if !department_ids.is_empty() {
@@ -419,13 +437,14 @@ pub async fn save_departments(
                 ..Default::default()
             });
         user_departments::Entity::insert_many(rows)
-            .exec(&ctx.db)
+            .exec(&txn)
             .await?;
     }
 
     let mut active = user.into_active_model();
     active.current_department_id = Set(params.current_department_id);
-    active.update(&ctx.db).await?;
+    active.update(&txn).await?;
+    txn.commit().await?;
 
     Ok(responses::empty())
 }
@@ -691,9 +710,20 @@ pub(crate) fn apply_user_scope(
 ) -> sea_orm::Select<users::Entity> {
     match scope {
         EffectiveDataScope::All => query,
-        EffectiveDataScope::Tenant { tenant_id }
-        | EffectiveDataScope::Department { tenant_id, .. } => {
+        EffectiveDataScope::Tenant { tenant_id } => {
             query.filter(users::Column::TenantId.eq(*tenant_id))
+        }
+        EffectiveDataScope::Department {
+            tenant_id,
+            department_id,
+        } => {
+            let members = user_departments::Entity::find()
+                .select_only()
+                .column(user_departments::Column::UserId)
+                .filter(user_departments::Column::DepartmentId.eq(*department_id));
+            query
+                .filter(users::Column::TenantId.eq(*tenant_id))
+                .filter(users::Column::Id.in_subquery(members.into_query()))
         }
         EffectiveDataScope::SelfOnly { user_id, .. } => {
             query.filter(users::Column::Id.eq(*user_id))
@@ -702,30 +732,43 @@ pub(crate) fn apply_user_scope(
     }
 }
 
+/// Apply the role's existing data scope to records attributed to a user.
+pub(super) async fn attributed_scope(
+    ctx: &AppContext,
+    actor: &users::Model,
+    column: impl ColumnTrait,
+) -> ApiResult<Condition> {
+    let scope = rbac::resolve_data_scope(&ctx.db, actor).await?;
+    if scope == EffectiveDataScope::All {
+        return Ok(Condition::all());
+    }
+    let ids = apply_user_scope(users::Entity::find(), &scope)
+        .select_only()
+        .column(users::Column::Id);
+    Ok(Condition::all().add(column.in_subquery(ids.into_query())))
+}
+
 async fn assert_user_visible(
     ctx: &AppContext,
     actor: &users::Model,
     user: &users::Model,
 ) -> ApiResult<()> {
-    match rbac::resolve_data_scope(&ctx.db, actor).await? {
-        EffectiveDataScope::All => Ok(()),
-        EffectiveDataScope::Tenant { tenant_id }
-        | EffectiveDataScope::Department { tenant_id, .. }
-            if user.tenant_id == Some(tenant_id) =>
-        {
-            Ok(())
-        }
-        EffectiveDataScope::SelfOnly { user_id, .. } if user.id == user_id => Ok(()),
-        _ => Err(ApiError::forbidden("data scope denied")),
+    let scope = rbac::resolve_data_scope(&ctx.db, actor).await?;
+    if apply_user_scope(users::Entity::find_by_id(user.id), &scope)
+        .count(&ctx.db)
+        .await?
+        == 0
+    {
+        return Err(ApiError::forbidden("data scope denied"));
     }
+    Ok(())
 }
 
-async fn resolve_user_tenant(
-    ctx: &AppContext,
-    actor: &users::Model,
+fn resolve_user_tenant(
+    scope: &EffectiveDataScope,
     requested_tenant_id: Option<i32>,
 ) -> ApiResult<Option<i32>> {
-    match rbac::resolve_data_scope(&ctx.db, actor).await? {
+    match *scope {
         EffectiveDataScope::All => Ok(requested_tenant_id),
         EffectiveDataScope::Tenant { tenant_id }
         | EffectiveDataScope::Department { tenant_id, .. } => {
@@ -859,8 +902,37 @@ async fn assert_departments_assignable(
             }
             Ok(())
         }
-        EffectiveDataScope::Tenant { tenant_id }
-        | EffectiveDataScope::Department { tenant_id, .. } => {
+        EffectiveDataScope::Department {
+            department_id,
+            tenant_id,
+        } => {
+            let existing = user_departments::Entity::find()
+                .filter(user_departments::Column::UserId.eq(target_user.id))
+                .all(&ctx.db)
+                .await?;
+            let outside_before: std::collections::BTreeSet<_> = existing
+                .into_iter()
+                .map(|link| link.department_id)
+                .filter(|id| *id != department_id)
+                .collect();
+            let outside_after: std::collections::BTreeSet<_> = department_ids
+                .iter()
+                .copied()
+                .filter(|id| *id != department_id)
+                .collect();
+            if target_user.tenant_id != Some(tenant_id)
+                || outside_before != outside_after
+                || current_department_id.is_some_and(|id| {
+                    id != department_id && Some(id) != target_user.current_department_id
+                })
+            {
+                return Err(ApiError::forbidden(
+                    "cannot change memberships outside current department",
+                ));
+            }
+            Ok(())
+        }
+        EffectiveDataScope::Tenant { tenant_id } => {
             if target_user.tenant_id != Some(tenant_id) {
                 return Err(ApiError::forbidden(
                     "cannot assign departments across tenants",

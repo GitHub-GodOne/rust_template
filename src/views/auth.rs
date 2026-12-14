@@ -116,6 +116,8 @@ pub struct CurrentDataScope {
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct CurrentResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locale: Option<crate::models::ui_preferences::Locale>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_catalog: Option<serde_json::Value>,
     pub pid: String,
     pub name: String,
@@ -147,6 +149,7 @@ impl CurrentResponse {
         Self {
             pid: user.pid.to_string(),
             desktop_catalog: None,
+            locale: None,
             name: user.name.clone(),
             email: user.email.clone(),
             roles,

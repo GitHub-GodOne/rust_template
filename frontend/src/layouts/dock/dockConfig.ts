@@ -254,11 +254,7 @@ function structuredCloneConfig(config: DockConfig): DockConfig {
   };
 }
 
-export function moveDockItem(
-  items: DockItemConfig[],
-  from: number,
-  to: number,
-) {
+export function moveListItem<T>(items: T[], from: number, to: number) {
   if (
     from === to ||
     from < 0 ||
@@ -273,6 +269,8 @@ export function moveDockItem(
   next.splice(to, 0, moved);
   return next;
 }
+
+export const moveDockItem = moveListItem<DockItemConfig>;
 
 export function sameDockConfig(a: DockConfig, b: DockConfig) {
   return JSON.stringify(a) === JSON.stringify(b);

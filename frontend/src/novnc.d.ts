@@ -1,5 +1,6 @@
 declare module "@novnc/novnc" {
   type Credentials = { username?: string; password?: string; target?: string };
+  export type RfbGesture = CustomEvent<{ type: string }>;
   export default class RFB extends EventTarget {
     constructor(
       target: HTMLElement,
@@ -8,6 +9,11 @@ declare module "@novnc/novnc" {
     );
     scaleViewport: boolean;
     resizeSession: boolean;
+    protected readonly _screen: HTMLDivElement;
+    protected readonly _canvas: HTMLCanvasElement;
+    protected readonly _display: { width: number; height: number; scale: number };
+    protected _updateScale(): void;
+    protected _handleGesture(event: RfbGesture): void;
     protected _requestRemoteResize(): void;
     protected _screenSize(): { w: number; h: number };
     protected _resize(width: number, height: number): void;

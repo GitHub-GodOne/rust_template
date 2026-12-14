@@ -70,7 +70,16 @@ export function AdminTabs() {
     }
 
     cache.removeQueries({
-      queryKey: ["article-editor", user, targetKey],
+      queryKey: [
+        "article-editor",
+        user,
+        targetKey,
+        Number(
+          new URLSearchParams(
+            tabUrls.current.get(targetKey)?.split("?")[1],
+          ).get("site_id") || 1,
+        ),
+      ],
       exact: true,
     });
     setTabs((current) => {

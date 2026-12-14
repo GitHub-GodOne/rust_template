@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   DeleteOutlined,
   DownloadOutlined,
@@ -33,8 +34,10 @@ import {
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { useAuthStore } from "../../../stores/auth";
 import { reportError } from "../../../utils/diagnostics";
+import type { ExportFormat } from "../../../utils/tableExport/workbook";
 import { AuditRulesDrawer } from "./AuditRulesDrawer";
 import { TraceLookup } from "./TraceLookup";
 import "./logs.css";
@@ -86,7 +89,12 @@ const typeLabel: Record<string, string> = {
 };
 
 export function LogsPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [level, setLevel] = useState<string>();
   const [logType, setLogType] = useState<string>();
@@ -123,13 +131,14 @@ export function LogsPage() {
     ]),
   );
 
-  const logsQuery = useQuery({
-    queryKey: ["admin-logs", page, filters],
-    queryFn: () => fetchLogs({ ...filters, page, page_size: 10 }),
+  const logsQuery = useTableQuery(["admin-logs"], fetchLogs, {
+    ...filters,
+    page,
+    page_size: pageSize,
   });
 
   const exportMutation = useMutation({
-    mutationFn: () => exportLogs(filters),
+    mutationFn: (format: ExportFormat) => exportLogs(filters, format),
     onSuccess: (count) => {
       message.success(t("已导出 {0} 条日志", count));
       queryClient.invalidateQueries({ queryKey: ["admin-logs"] });
@@ -311,7 +320,7 @@ export function LogsPage() {
             permission="system:log:export"
             icon={<DownloadOutlined />}
             loading={exportMutation.isPending}
-            onClick={() => exportMutation.mutate()}
+            onClick={() => exportMutation.mutate("xlsx")}
           >
             {t("导出")}
           </PermissionButton>
@@ -328,13 +337,18 @@ export function LogsPage() {
       }
     >
       <DataTable<LogRecord>
+        exportPermission="system:log:export"
+        onExport={exportMutation.mutateAsync}
+        onExportAll={(format) => exportLogs({}, format)}
         columns={columns}
+        pageSource={logsQuery.pageSource}
         dataSource={logsQuery.data?.items ?? []}
-        loading={logsQuery.isLoading}
+        loading={logsQuery.isFetching}
         pagination={{
           current: page,
+          pageSize,
           total: logsQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
       <Drawer

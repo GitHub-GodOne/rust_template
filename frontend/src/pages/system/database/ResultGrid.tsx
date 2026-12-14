@@ -1,8 +1,10 @@
-import { Table, Tooltip, Typography, message } from "antd";
+import { Typography, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DbCell } from "../../../api/admin/dbManager";
+import { DataTable } from "../../../components/admin/DataTable";
 import { t } from "../../../i18n";
+import { downloadTable } from "../../../utils/tableExport/downloadTable";
 import { formatCell } from "./dbUtils";
 
 type GridRow = { __index: number; cells: DbCell[] };
@@ -49,7 +51,7 @@ export function ResultGrid({
     if (!host) return;
     const observer = new ResizeObserver(() => {
       // Header and borders take about 40px.
-      setHeight(Math.max(120, host.clientHeight - 40));
+      setHeight(Math.max(120, host.clientHeight - 72));
     });
     observer.observe(host);
     return () => observer.disconnect();
@@ -73,11 +75,9 @@ export function ResultGrid({
         key: `${columnIndex}`,
         width: columnWidth(name, typeNames?.[columnIndex]),
         ellipsis: true,
-        title: (
-          <Tooltip title={typeNames?.[columnIndex]}>
-            <span>{name}</span>
-          </Tooltip>
-        ),
+        title: name,
+        dataIndex: ["cells", columnIndex],
+        onHeaderCell: () => ({ title: typeNames?.[columnIndex] }),
         onCell: (row: GridRow) => ({
           onDoubleClick: () => {
             const value = row.cells[columnIndex];
@@ -110,7 +110,24 @@ export function ResultGrid({
 
   return (
     <div ref={hostRef} className="db-result-grid">
-      <Table<GridRow>
+      <DataTable<GridRow>
+        exportSelection={(format, records, fields) => {
+          const indices = fields
+            .filter((field) => field.key !== "__index")
+            .map((field) => Number(field.key));
+          return downloadTable(
+            {
+              rows: [
+                indices.map((index) => columns[index]),
+                ...records.map((record) =>
+                  indices.map((index) => record.cells[index]),
+                ),
+              ],
+            },
+            format,
+            "result",
+          );
+        }}
         virtual
         size="small"
         bordered

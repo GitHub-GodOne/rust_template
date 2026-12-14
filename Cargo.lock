@@ -2137,6 +2137,7 @@ dependencies = [
  "mime_guess",
  "object_store",
  "portable-pty",
+ "pulldown-cmark",
  "rathole",
  "rcgen",
  "regex",
@@ -2152,9 +2153,9 @@ dependencies = [
  "serial_test",
  "sha2",
  "socket2 0.6.3",
+ "sqlx",
  "sysinfo",
  "tempfile",
- "timefold-blog",
  "tokio",
  "tokio-rustls 0.26.4",
  "tower-http",
@@ -6406,31 +6407,6 @@ checksum = "2e70e4c5a0e0a8a4823ad65dfe1a6930e4f4d756dcd9dd7939022b5e8c501215"
 dependencies = [
  "num-conv",
  "time-core",
-]
-
-[[package]]
-name = "timefold-blog"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum 0.8.9",
- "chrono",
- "clap 4.6.1",
- "include_dir",
- "loco-rs",
- "migration",
- "mime_guess",
- "pulldown-cmark",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tower 0.5.3",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
 ]
 
 [[package]]

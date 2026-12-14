@@ -14,7 +14,7 @@ import {
   MoreOutlined,
   PlayCircleOutlined,
 } from "@ant-design/icons";
-import { Drawer, Dropdown, Empty, Menu, Spin } from "antd";
+import { Descriptions, Drawer, Empty, Menu, Modal, Spin } from "antd";
 import type { MenuProps } from "antd";
 import {
   type KeyboardEvent,
@@ -24,6 +24,7 @@ import {
   useState,
 } from "react";
 import { t } from "../../../i18n";
+import { useActionMenu } from "../useActionMenu";
 import type { FinderView } from "./FinderShell";
 import {
   type FinderItem,
@@ -81,6 +82,7 @@ export type FinderItemsProps = {
   onSelect: (key: string | null) => void;
   /** Double click (or tap on touch screens): open folder / preview file. */
   onOpen: (key: string) => void;
+  backgroundMenu?: MenuProps["items"];
   menuItems: (key: string) => MenuProps["items"];
 };
 
@@ -93,10 +95,28 @@ export function FinderItems({
   onSelect,
   onOpen,
   menuItems,
+  backgroundMenu,
 }: FinderItemsProps) {
   const [sort, setSort] = useState<FinderSort>({ key: "name", order: "asc" });
   const [sheetKey, setSheetKey] = useState<string | null>(null);
-  const [menuKey, setMenuKey] = useState<string | null>(null);
+  const menu = useActionMenu<string | null>();
+  const [propertyKey, setPropertyKey] = useState<string | null>(null);
+  const property =
+    propertyKey === null
+      ? undefined
+      : items.find((item) => item.key === propertyKey);
+  function actions(key: string) {
+    const list = menuItems(key) ?? [];
+    return [
+      ...list,
+      ...(list.length ? [{ type: "divider" as const }] : []),
+      {
+        key: "properties",
+        label: t("属性"),
+        onClick: () => setPropertyKey(key),
+      },
+    ];
+  }
   const sorted = useMemo(() => sortFinderItems(items, sort), [items, sort]);
   const sheetItem = items.find((item) => item.key === sheetKey);
 
@@ -112,11 +132,29 @@ export function FinderItems({
     if (isTouchDevice()) {
       setSheetKey(item.key);
     } else {
-      setMenuKey(item.key);
+      const rect = event.currentTarget.getBoundingClientRect();
+      menu.open({ key: item.key, x: rect.left, y: rect.bottom });
     }
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (
+      event.defaultPrevented ||
+      !event.currentTarget.contains(event.target as Node)
+    )
+      return;
+    if (
+      event.key === "ContextMenu" ||
+      (event.shiftKey && event.key === "F10")
+    ) {
+      event.preventDefault();
+      const rect = (
+        event.currentTarget.querySelector(".is-selected") ?? event.currentTarget
+      ).getBoundingClientRect();
+      menu.open({ key: selectedKey, x: rect.left + 8, y: rect.top + 8 });
+      return;
+    }
+    if ((event.target as Element).closest("button")) return;
     const index = sorted.findIndex((item) => item.key === selectedKey);
     if (event.key === "Enter" && selectedKey) {
       event.preventDefault();
@@ -134,24 +172,6 @@ export function FinderItems({
       if (next) onSelect(next.key);
     }
   };
-
-  const withMenu = (item: FinderItem, node: ReactNode) => (
-    <Dropdown
-      key={item.key}
-      trigger={["contextMenu"]}
-      open={menuKey === item.key}
-      onOpenChange={(open) => {
-        if (open) onSelect(item.key);
-        setMenuKey(open ? item.key : null);
-      }}
-      menu={{
-        items: menuItems(item.key),
-        onClick: () => setMenuKey(null),
-      }}
-    >
-      {node}
-    </Dropdown>
-  );
 
   const moreButton = (item: FinderItem) => (
     <button
@@ -187,33 +207,32 @@ export function FinderItems({
   } else if (view === "grid") {
     content = (
       <div className="finder-grid">
-        {sorted.map((item) =>
-          withMenu(
-            item,
-            // biome-ignore lint/a11y/useKeyWithClickEvents: arrow keys and Enter are handled by the container
-            <div
-              className={`finder-tile${item.key === selectedKey ? " is-selected" : ""}${item.muted ? " is-muted" : ""}`}
-              title={item.name}
-              onClick={(event) => {
-                event.stopPropagation();
-                activate(item);
-              }}
-              onDoubleClick={() => onOpen(item.key)}
-            >
-              <span className="finder-tile-icon">
-                <FinderKindIcon kind={item.kind} />
-                {item.badge ? (
-                  <span
-                    className={`finder-tile-dot is-${item.badge.tone}`}
-                    title={item.badge.label}
-                  />
-                ) : null}
-              </span>
-              <span className="finder-tile-name">{item.name}</span>
-              {moreButton(item)}
-            </div>,
-          ),
-        )}
+        {sorted.map((item) => (
+          // biome-ignore lint/a11y/useKeyWithClickEvents: arrow keys and Enter are handled by the container
+          <div
+            key={item.key}
+            data-finder-key={item.key}
+            className={`finder-tile${item.key === selectedKey ? " is-selected" : ""}${item.muted ? " is-muted" : ""}`}
+            title={item.name}
+            onClick={(event) => {
+              event.stopPropagation();
+              activate(item);
+            }}
+            onDoubleClick={() => onOpen(item.key)}
+          >
+            <span className="finder-tile-icon">
+              <FinderKindIcon kind={item.kind} />
+              {item.badge ? (
+                <span
+                  className={`finder-tile-dot is-${item.badge.tone}`}
+                  title={item.badge.label}
+                />
+              ) : null}
+            </span>
+            <span className="finder-tile-name">{item.name}</span>
+            {moreButton(item)}
+          </div>
+        ))}
       </div>
     );
   } else {
@@ -247,45 +266,42 @@ export function FinderItems({
           ))}
           <span className="finder-list-cell is-actions" />
         </div>
-        {sorted.map((item) =>
-          withMenu(
-            item,
-            // biome-ignore lint/a11y/useKeyWithClickEvents: arrow keys and Enter are handled by the container
-            <div
-              className={`finder-list-row${item.key === selectedKey ? " is-selected" : ""}${item.muted ? " is-muted" : ""}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                activate(item);
-              }}
-              onDoubleClick={() => onOpen(item.key)}
-            >
-              <span className="finder-list-cell is-name" title={item.name}>
-                <FinderKindIcon kind={item.kind} />
-                <span className="finder-list-text">
-                  <span className="finder-list-name">{item.name}</span>
-                  <span className="finder-list-sub">
-                    {item.kind === "folder"
-                      ? kindLabel(item)
-                      : `${formatBytes(item.sizeBytes)} · ${formatModified(item.modifiedAt)}`}
-                  </span>
+        {sorted.map((item) => (
+          // biome-ignore lint/a11y/useKeyWithClickEvents: arrow keys and Enter are handled by the container
+          <div
+            key={item.key}
+            data-finder-key={item.key}
+            className={`finder-list-row${item.key === selectedKey ? " is-selected" : ""}${item.muted ? " is-muted" : ""}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              activate(item);
+            }}
+            onDoubleClick={() => onOpen(item.key)}
+          >
+            <span className="finder-list-cell is-name" title={item.name}>
+              <FinderKindIcon kind={item.kind} />
+              <span className="finder-list-text">
+                <span className="finder-list-name">{item.name}</span>
+                <span className="finder-list-sub">
+                  {item.kind === "folder"
+                    ? kindLabel(item)
+                    : `${formatBytes(item.sizeBytes)} · ${formatModified(item.modifiedAt)}`}
                 </span>
-                {badge(item)}
               </span>
-              <span className="finder-list-cell is-modified">
-                {formatModified(item.modifiedAt)}
-              </span>
-              <span className="finder-list-cell is-size">
-                {item.kind === "folder" ? "--" : formatBytes(item.sizeBytes)}
-              </span>
-              <span className="finder-list-cell is-kind">
-                {kindLabel(item)}
-              </span>
-              <span className="finder-list-cell is-actions">
-                {moreButton(item)}
-              </span>
-            </div>,
-          ),
-        )}
+              {badge(item)}
+            </span>
+            <span className="finder-list-cell is-modified">
+              {formatModified(item.modifiedAt)}
+            </span>
+            <span className="finder-list-cell is-size">
+              {item.kind === "folder" ? "--" : formatBytes(item.sizeBytes)}
+            </span>
+            <span className="finder-list-cell is-kind">{kindLabel(item)}</span>
+            <span className="finder-list-cell is-actions">
+              {moreButton(item)}
+            </span>
+          </div>
+        ))}
       </div>
     );
   }
@@ -296,9 +312,62 @@ export function FinderItems({
       // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable item area takes focus for arrow-key navigation
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      onClick={() => onSelect(null)}
+      aria-busy={Boolean(loading)}
+      onContextMenu={(event) => {
+        if (!event.currentTarget.contains(event.target as Node)) return;
+        const key =
+          (event.target as Element).closest<HTMLElement>("[data-finder-key]")
+            ?.dataset.finderKey ?? null;
+        if (!key && !backgroundMenu?.length) return;
+        event.preventDefault();
+        onSelect(key);
+        menu.open({ key, x: event.clientX, y: event.clientY });
+      }}
+      onClick={(event) => {
+        if (event.currentTarget.contains(event.target as Node)) onSelect(null);
+      }}
     >
-      <Spin spinning={Boolean(loading)} className="finder-items-spin">
+      {menu.anchor &&
+        menu.popup(
+          menu.anchor.key === null ? backgroundMenu : actions(menu.anchor.key),
+        )}
+      <Modal
+        title={t("属性")}
+        open={Boolean(property)}
+        onCancel={() => setPropertyKey(null)}
+        footer={null}
+        width={420}
+      >
+        {property && (
+          <Descriptions
+            column={1}
+            size="small"
+            items={[
+              { key: "name", label: t("名称"), children: property.name },
+              { key: "kind", label: t("种类"), children: kindLabel(property) },
+              ...(property.kind !== "folder"
+                ? [
+                    {
+                      key: "size",
+                      label: t("大小"),
+                      children: formatBytes(property.sizeBytes),
+                    },
+                  ]
+                : []),
+              {
+                key: "modified",
+                label: t("修改日期"),
+                children: formatModified(property.modifiedAt),
+              },
+            ]}
+          />
+        )}
+      </Modal>
+      <Spin
+        delay={160}
+        spinning={Boolean(loading)}
+        className="finder-items-spin"
+      >
         {content}
       </Spin>
       <Drawer
@@ -319,7 +388,7 @@ export function FinderItems({
         {sheetItem ? (
           <Menu
             selectable={false}
-            items={menuItems(sheetItem.key)}
+            items={actions(sheetItem.key)}
             onClick={() => setSheetKey(null)}
           />
         ) : null}

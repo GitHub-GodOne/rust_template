@@ -1,3 +1,4 @@
+import type { ExportFormat } from "../../utils/tableExport/workbook";
 import { type ApiResponse, unwrap } from "../auth";
 import { apiClient } from "../client";
 import { downloadCsv } from "../download";
@@ -281,14 +282,18 @@ export async function markPaymentRefundSucceeded(id: number) {
 }
 
 /** Downloads the payment orders matching the filters as CSV. */
-export function exportPaymentOrders(filters: {
-  keyword?: string;
-  status?: string;
-  provider?: string;
-}) {
+export function exportPaymentOrders(
+  filters: {
+    keyword?: string;
+    status?: string;
+    provider?: string;
+  },
+  format: ExportFormat = "csv",
+) {
   return downloadCsv(
     "/admin/payment-orders/export",
     filters,
     "payment-orders.csv",
+    format,
   );
 }

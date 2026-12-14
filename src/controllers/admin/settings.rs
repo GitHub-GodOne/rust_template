@@ -170,6 +170,13 @@ pub async fn create(
     }
     validate_setting(&params.key, &params.value_type, &params.value, &client)?;
 
+    let listeners = crate::services::static_listeners::SettingsEdit::stage(
+        &ctx,
+        None,
+        Some(&params.key),
+        &params.value,
+    )
+    .await?;
     let setting = system_settings::ActiveModel {
         key: Set(params.key),
         name: Set(params.name),
@@ -188,6 +195,7 @@ pub async fn create(
     }
     .insert(&ctx.db)
     .await?;
+    crate::services::static_listeners::SettingsEdit::finish(listeners).await;
     security_settings::invalidate();
     setting_saved(&ctx, &setting.key).await;
 
@@ -227,6 +235,13 @@ pub async fn update(
         params.value
     };
 
+    let listeners = crate::services::static_listeners::SettingsEdit::stage(
+        &ctx,
+        Some(&setting.key),
+        Some(&params.key),
+        &value,
+    )
+    .await?;
     let mut active = setting.into_active_model();
     active.key = Set(params.key);
     active.name = Set(params.name);
@@ -241,6 +256,7 @@ pub async fn update(
     active.sort_order = Set(params.sort_order.unwrap_or_default());
     active.updated_by = Set(Some(user.id));
     let setting = active.update(&ctx.db).await?;
+    crate::services::static_listeners::SettingsEdit::finish(listeners).await;
     security_settings::invalidate();
     setting_saved(&ctx, &setting.key).await;
 
@@ -267,6 +283,9 @@ pub async fn delete(
         return Err(ApiError::bad_request("builtin setting cannot be deleted"));
     }
 
+    let listeners =
+        crate::services::static_listeners::SettingsEdit::stage(&ctx, Some(&setting.key), None, "")
+            .await?;
     crate::services::recycle_bin::delete_row(
         &ctx.db,
         crate::services::recycle_bin::Deletion::new(
@@ -280,6 +299,7 @@ pub async fn delete(
         &[],
     )
     .await?;
+    crate::services::static_listeners::SettingsEdit::finish(listeners).await;
     security_settings::invalidate();
     Ok(responses::empty())
 }
@@ -313,6 +333,17 @@ fn validate_setting(
         value,
         client.ip.as_deref().and_then(|ip| ip.parse().ok()),
     )?;
+    use crate::models::system_settings::{IM_LIMIT_KEY, IM_LIMIT_RANGE};
+    if key == IM_LIMIT_KEY
+        && (value_type != "number"
+            || !value
+                .parse::<i64>()
+                .is_ok_and(|n| IM_LIMIT_RANGE.contains(&n)))
+    {
+        return Err(ApiError::bad_request(
+            "聊天字数上限必须是 1 至 100000 的整数",
+        ));
+    }
     if key == "upload.max_size_mb" {
         let max_mb = value
             .trim()

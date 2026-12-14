@@ -10,9 +10,9 @@ pub struct Model {
     pub updated_at: DateTimeWithTimeZone,
     #[sea_orm(primary_key)]
     pub id: i32,
+    pub site_id: i32,
     pub category_id: i32,
     pub title: String,
-    #[sea_orm(unique)]
     pub slug: String,
     pub summary: Option<String>,
     pub content: String,

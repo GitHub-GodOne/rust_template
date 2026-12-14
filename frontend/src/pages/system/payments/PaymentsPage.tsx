@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   CheckCircleOutlined,
   CloudDownloadOutlined,
@@ -55,7 +56,9 @@ import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
+import type { ExportFormat } from "../../../utils/tableExport/workbook";
 
 const providerOptions = [
   { value: "yipay", label: t("易支付") },
@@ -145,10 +148,30 @@ function toOrderPayload(
 }
 
 export function PaymentsPage() {
-  const [orderPage, setOrderPage] = useState(1);
-  const [channelPage, setChannelPage] = useState(1);
-  const [refundPage, setRefundPage] = useState(1);
-  const [callbackPage, setCallbackPage] = useState(1);
+  const {
+    page: orderPage,
+    setPage: setOrderPage,
+    pageSize: orderPageSize,
+    onChange: changeOrderPage,
+  } = useServerPagination();
+  const {
+    page: channelPage,
+    setPage: setChannelPage,
+    pageSize: channelPageSize,
+    onChange: changeChannelPage,
+  } = useServerPagination();
+  const {
+    page: refundPage,
+    setPage: setRefundPage,
+    pageSize: refundPageSize,
+    onChange: changeRefundPage,
+  } = useServerPagination();
+  const {
+    page: callbackPage,
+    setPage: setCallbackPage,
+    pageSize: callbackPageSize,
+    onChange: changeCallbackPage,
+  } = useServerPagination();
   const [orderKeyword, setOrderKeyword] = useState("");
   const [orderStatus, setOrderStatus] = useState<string>();
   const [orderProvider, setOrderProvider] = useState<string>();
@@ -175,65 +198,57 @@ export function PaymentsPage() {
   const [refundForm] = Form.useForm<{ amount: string; reason?: string }>();
   const queryClient = useQueryClient();
 
-  const channelsQuery = useQuery({
-    queryKey: [
-      "admin-payment-channels",
-      channelPage,
-      channelKeyword,
-      channelProvider,
-    ],
-    queryFn: () =>
-      fetchPaymentChannels({
-        page: channelPage,
-        page_size: 10,
-        keyword: channelKeyword || undefined,
-        provider: channelProvider,
-      }),
-  });
-  const ordersQuery = useQuery({
-    queryKey: [
-      "admin-payment-orders",
-      orderPage,
-      orderKeyword,
-      orderStatus,
-      orderProvider,
-    ],
-    queryFn: () =>
-      fetchPaymentOrders({
-        page: orderPage,
-        page_size: 10,
-        keyword: orderKeyword || undefined,
-        status: orderStatus,
-        provider: orderProvider,
-      }),
-  });
+  const channelsQuery = useTableQuery(
+    ["admin-payment-channels"],
+    fetchPaymentChannels,
+    {
+      page: channelPage,
+      page_size: channelPageSize,
+      keyword: channelKeyword || undefined,
+      provider: channelProvider,
+    },
+  );
+  const ordersQuery = useTableQuery(
+    ["admin-payment-orders"],
+    fetchPaymentOrders,
+    {
+      page: orderPage,
+      page_size: orderPageSize,
+      keyword: orderKeyword || undefined,
+      status: orderStatus,
+      provider: orderProvider,
+    },
+  );
   const exportOrdersMutation = useMutation({
-    mutationFn: () =>
-      exportPaymentOrders({
-        keyword: orderKeyword || undefined,
-        status: orderStatus,
-        provider: orderProvider,
-      }),
+    mutationFn: (format: ExportFormat) =>
+      exportPaymentOrders(
+        {
+          keyword: orderKeyword || undefined,
+          status: orderStatus,
+          provider: orderProvider,
+        },
+        format,
+      ),
     onSuccess: (count) => message.success(t("已导出 {0} 条", count)),
   });
-  const refundsQuery = useQuery({
-    queryKey: ["admin-payment-refunds", refundPage, refundStatus],
-    queryFn: () =>
-      fetchPaymentRefunds({
-        page: refundPage,
-        page_size: 10,
-        status: refundStatus,
-      }),
-  });
-  const callbacksQuery = useQuery({
-    queryKey: ["admin-payment-callbacks", callbackPage, callbackProvider],
-    queryFn: () =>
-      fetchPaymentCallbacks({
-        page: callbackPage,
-        page_size: 10,
-        provider: callbackProvider,
-      }),
-  });
+  const refundsQuery = useTableQuery(
+    ["admin-payment-refunds"],
+    fetchPaymentRefunds,
+    {
+      page: refundPage,
+      page_size: refundPageSize,
+      status: refundStatus,
+    },
+  );
+  const callbacksQuery = useTableQuery(
+    ["admin-payment-callbacks"],
+    fetchPaymentCallbacks,
+    {
+      page: callbackPage,
+      page_size: callbackPageSize,
+      provider: callbackProvider,
+    },
+  );
   const detailQuery = useQuery({
     queryKey: ["admin-payment-order", detailId],
     queryFn: () => fetchPaymentOrder(detailId as number),
@@ -651,19 +666,24 @@ export function PaymentsPage() {
                         icon: <CloudDownloadOutlined />,
                         permission: "system:payment_order:export",
                         disabled: exportOrdersMutation.isPending,
-                        onClick: () => exportOrdersMutation.mutate(),
+                        onClick: () => exportOrdersMutation.mutate("xlsx"),
                       },
                     ]}
                   />
                 </Space>
                 <DataTable<PaymentOrderRecord>
+                  exportPermission="system:payment_order:export"
+                  onExport={exportOrdersMutation.mutateAsync}
+                  onExportAll={(format) => exportPaymentOrders({}, format)}
                   columns={orderColumns}
+                  pageSource={ordersQuery.pageSource}
                   dataSource={ordersQuery.data?.items ?? []}
-                  loading={ordersQuery.isLoading}
+                  loading={ordersQuery.isFetching}
                   pagination={{
                     current: orderPage,
+                    pageSize: orderPageSize,
                     total: ordersQuery.data?.total ?? 0,
-                    onChange: setOrderPage,
+                    onChange: changeOrderPage,
                   }}
                 />
               </Space>
@@ -710,12 +730,14 @@ export function PaymentsPage() {
                 </Space>
                 <DataTable<PaymentChannelRecord>
                   columns={channelColumns}
+                  pageSource={channelsQuery.pageSource}
                   dataSource={channelsQuery.data?.items ?? []}
-                  loading={channelsQuery.isLoading}
+                  loading={channelsQuery.isFetching}
                   pagination={{
                     current: channelPage,
+                    pageSize: channelPageSize,
                     total: channelsQuery.data?.total ?? 0,
-                    onChange: setChannelPage,
+                    onChange: changeChannelPage,
                   }}
                 />
               </Space>
@@ -739,12 +761,14 @@ export function PaymentsPage() {
                 />
                 <DataTable<PaymentRefundRecord>
                   columns={refundColumns}
+                  pageSource={refundsQuery.pageSource}
                   dataSource={refundsQuery.data?.items ?? []}
-                  loading={refundsQuery.isLoading}
+                  loading={refundsQuery.isFetching}
                   pagination={{
                     current: refundPage,
+                    pageSize: refundPageSize,
                     total: refundsQuery.data?.total ?? 0,
-                    onChange: setRefundPage,
+                    onChange: changeRefundPage,
                   }}
                 />
               </Space>
@@ -768,12 +792,14 @@ export function PaymentsPage() {
                 />
                 <DataTable<PaymentCallbackRecord>
                   columns={callbackColumns}
+                  pageSource={callbacksQuery.pageSource}
                   dataSource={callbacksQuery.data?.items ?? []}
-                  loading={callbacksQuery.isLoading}
+                  loading={callbacksQuery.isFetching}
                   pagination={{
                     current: callbackPage,
+                    pageSize: callbackPageSize,
                     total: callbacksQuery.data?.total ?? 0,
-                    onChange: setCallbackPage,
+                    onChange: changeCallbackPage,
                   }}
                 />
               </Space>

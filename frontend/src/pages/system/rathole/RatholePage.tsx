@@ -10,40 +10,59 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Button,
+  DatePicker,
   Divider,
   Input,
   Modal,
   Popconfirm,
+  Radio,
   Select,
   Space,
   Switch,
-  Table,
   Tag,
   Typography,
   message,
 } from "antd";
+import dayjs, { type Dayjs } from "dayjs";
 import { useState } from "react";
 import {
   type RatholeProfile,
   type SaveRatholeProfile,
+  cancelRatholeActivation,
   createRatholeProfile,
   deleteRatholeProfile,
+  fetchRatholeProfile,
   fetchRatholeProfiles,
   generateRatholeKeypair,
   startRatholeProfile,
   stopRatholeProfile,
   updateRatholeProfile,
-  validateRatholeProfile,
 } from "../../../api/admin/rathole";
-import { Form, rejectInvalidForm } from "../../../components/Form";
+import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
+import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
+import { useAuthStore } from "../../../stores/auth";
+import { reportFormValidation } from "../../../utils/diagnostics";
+import { TunnelInputs } from "./TunnelFields";
+import {
+  type TunnelFields,
+  type TunnelMode,
+  initialTunnel,
+  parseTunnel,
+  tunnelToml,
+} from "./tunnelForm";
 import "./rathole.css";
 
 const serverTemplate = `[server]\nbind_addr = "0.0.0.0:2333"\ndefault_token = "change-me"\nheartbeat_interval = 30\n\n[server.transport]\ntype = "tcp"\n\n[server.services.web]\ntype = "tcp"\nbind_addr = "0.0.0.0:8080"\n`;
 const clientTemplate = `[client]\nremote_addr = "example.com:2333"\ndefault_token = "change-me"\nheartbeat_timeout = 40\nretry_interval = 1\n\n[client.transport]\ntype = "tcp"\n\n[client.services.web]\ntype = "tcp"\nlocal_addr = "127.0.0.1:8080"\n`;
-type FormValues = SaveRatholeProfile & { proxy_url?: string };
+type FormValues = Omit<SaveRatholeProfile, "activate_at"> &
+  TunnelFields & {
+    proxy_url?: string;
+    timing: "now" | "later";
+    when?: Dayjs;
+  };
 
 function readClientProxy(config: string) {
   let inTcpTransport = false;
@@ -103,14 +122,32 @@ function applyClientProxy(config: string, mode: string, proxyUrl?: string) {
 
 export function RatholePage() {
   const [editing, setEditing] = useState<RatholeProfile | null>(null);
+  const [simple, setSimple] = useState(true);
   const [open, setOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [form] = Form.useForm<FormValues>();
   const qc = useQueryClient();
+  const canManage = useAuthStore((s) =>
+    s.hasPermission("system:rathole:manage"),
+  );
+  const canRun = useAuthStore((s) => s.hasPermission("system:rathole:run"));
+  const timing = Form.useWatch("timing", form);
   const mode = Form.useWatch("mode", form);
   const query = useQuery({
     queryKey: ["rathole-profiles"],
     queryFn: fetchRatholeProfiles,
+    refetchInterval: (q) => {
+      const due = q.state.data?.reduce(
+        (next, item) =>
+          item.activate_at
+            ? Math.min(next, Date.parse(item.activate_at))
+            : next,
+        Number.POSITIVE_INFINITY,
+      );
+      return due && Number.isFinite(due)
+        ? Math.max(3000, Math.min(60000, due - Date.now() + 1200))
+        : false;
+    },
   });
   const reload = () => qc.invalidateQueries({ queryKey: ["rathole-profiles"] });
   const save = useMutation({
@@ -119,20 +156,30 @@ export function RatholePage() {
         name: v.name,
         mode: v.mode,
         enabled: v.enabled,
-        config_toml: applyClientProxy(v.config_toml, v.mode, v.proxy_url),
+        activate_at: v.timing === "later" ? v.when?.toISOString() : null,
+        config_toml: simple
+          ? tunnelToml(v.mode as TunnelMode, v)
+          : applyClientProxy(v.config_toml, v.mode, v.proxy_url),
       };
       return editing
         ? updateRatholeProfile(editing.id, payload)
         : createRatholeProfile(payload);
     },
-    onSuccess: () => {
-      message.success(t("rathole 配置已保存"));
+    onError: reload,
+    onSuccess: (profile) => {
+      message.success(
+        profile.activate_at ? t("已保存定时配置") : t("rathole 配置已保存"),
+      );
       setOpen(false);
       reload();
     },
   });
   const remove = useMutation({
     mutationFn: deleteRatholeProfile,
+    onSuccess: reload,
+  });
+  const cancel = useMutation({
+    mutationFn: cancelRatholeActivation,
     onSuccess: reload,
   });
   const run = useMutation({
@@ -142,24 +189,82 @@ export function RatholePage() {
   });
   const openEdit = (item?: RatholeProfile) => {
     setEditing(item ?? null);
-    form.setFieldsValue(
-      item
-        ? {
-            name: item.name,
-            mode: item.mode,
-            config_toml: item.config_toml,
-            proxy_url: readClientProxy(item.config_toml),
-            enabled: item.enabled,
-          }
-        : {
-            name: "",
-            mode: "auto",
-            config_toml: serverTemplate,
-            proxy_url: "",
-            enabled: false,
-          },
-    );
+    const values = item?.pending_config ?? item;
+    const fields = values
+      ? parseTunnel(values.mode, values.config_toml)
+      : initialTunnel;
+    setSimple(Boolean(fields));
+    form.resetFields();
+    form.setFieldsValue({
+      ...(fields ?? initialTunnel),
+      name: values?.name ?? "",
+      mode: values?.mode ?? "client",
+      config_toml: values?.config_toml ?? clientTemplate,
+      proxy_url: values ? readClientProxy(values.config_toml) : "",
+      enabled: values?.enabled ?? true,
+      timing: item?.activate_at ? "later" : "now",
+      when: item?.activate_at ? dayjs(item.activate_at) : undefined,
+    });
     setOpen(true);
+  };
+  const detail = useMutation({
+    mutationFn: fetchRatholeProfile,
+    onSuccess: openEdit,
+    gcTime: 0,
+  });
+  const changeEditor = (useForm: boolean) => {
+    const current = form.getFieldsValue(true);
+    const fields = parseTunnel(
+      current.mode,
+      applyClientProxy(current.config_toml, current.mode, current.proxy_url),
+    );
+    if (useForm) {
+      const fill = () => {
+        form.setFieldsValue({
+          ...(fields ?? initialTunnel),
+          mode: current.mode === "server" ? "server" : "client",
+        });
+        setSimple(true);
+      };
+      if (fields) fill();
+      else
+        Modal.confirm({
+          title: t("切换到表单？"),
+          content: t("自定义 TOML 无法完整转换，保存表单会替换原配置。"),
+          onOk: fill,
+        });
+    } else {
+      if (!editing && (!current.token || !current.controlHost)) {
+        form.setFieldsValue({
+          config_toml:
+            current.mode === "server" ? serverTemplate : clientTemplate,
+          proxy_url: "",
+        });
+        setSimple(false);
+        return;
+      }
+      void form
+        .validateFields([
+          "controlHost",
+          "controlPort",
+          "token",
+          "mappingHost",
+          "protocol",
+          "firstPort",
+          "lastPort",
+          "serviceName",
+          "localPort",
+          "mode",
+        ])
+        .then((v) => {
+          form.setFieldsValue({
+            config_toml: tunnelToml(v.mode as TunnelMode, v),
+            proxy_url: "",
+          });
+          setSimple(false);
+        })
+        .catch(reportFormValidation);
+    }
   };
   return (
     <div className="rathole-page">
@@ -177,6 +282,7 @@ export function RatholePage() {
               permission="system:rathole:manage"
               type="primary"
               icon={<PlusOutlined />}
+              disabled={detail.isPending}
               onClick={() => openEdit()}
             >
               {t("新建配置")}
@@ -189,10 +295,10 @@ export function RatholePage() {
           type="info"
           showIcon
           message={t(
-            "配置编辑器直接使用 Rathole 原生 TOML，支持服务端/客户端、TCP/UDP、TLS、Noise、WebSocket、代理、IPv6、心跳、重试和热加载等全部上游选项。",
+            "首次在服务端授权端口范围，之后只需在客户端添加映射。复杂配置可使用原生 TOML。",
           )}
         />
-        <Table
+        <DataTable
           className="rathole-table"
           scroll={{ x: 720 }}
           rowKey="id"
@@ -206,7 +312,11 @@ export function RatholePage() {
               width: 100,
               render: (_, r: RatholeProfile) => (
                 <Tag color={r.running ? "green" : "default"}>
-                  {r.running ? t("运行中") : t("已停止")}
+                  {r.last_error && !r.running
+                    ? r.last_error
+                    : r.running
+                      ? t("运行中")
+                      : t("已停止")}
                 </Tag>
               ),
             },
@@ -220,6 +330,17 @@ export function RatholePage() {
               ),
             },
             {
+              title: t("生效时间"),
+              render: (_, r: RatholeProfile) =>
+                r.activate_at ? (
+                  <time dateTime={r.activate_at}>
+                    {dayjs(r.activate_at).format("YYYY-MM-DD HH:mm:ss")}
+                  </time>
+                ) : (
+                  "—"
+                ),
+            },
+            {
               title: t("操作"),
               width: 220,
               fixed: "right",
@@ -227,6 +348,7 @@ export function RatholePage() {
                 <Space wrap className="rathole-row-actions">
                   <Button
                     size="small"
+                    disabled={!canRun || r.has_active_config === false}
                     icon={r.running ? <StopOutlined /> : <PlayCircleOutlined />}
                     onClick={() => run.mutate({ id: r.id, on: !r.running })}
                   >
@@ -235,10 +357,26 @@ export function RatholePage() {
                   <Button
                     size="small"
                     aria-label={t("编辑")}
+                    aria-haspopup="dialog"
+                    disabled={!canManage}
                     icon={<EditOutlined />}
-                    onClick={() => openEdit(r)}
+                    loading={detail.isPending && detail.variables === r.id}
+                    onClick={() => detail.mutate(r.id)}
                   />
+                  {r.activate_at && canManage && (
+                    <Popconfirm
+                      title={
+                        r.has_active_config
+                          ? t("取消此定时变更？")
+                          : t("取消后将移除此待生效配置，是否继续？")
+                      }
+                      onConfirm={() => cancel.mutateAsync(r.id)}
+                    >
+                      <Button size="small">{t("取消定时")}</Button>
+                    </Popconfirm>
+                  )}
                   <Popconfirm
+                    disabled={!canManage}
                     title={t("确认删除？")}
                     onConfirm={() => remove.mutate(r.id)}
                   >
@@ -246,6 +384,7 @@ export function RatholePage() {
                       size="small"
                       danger
                       aria-label={t("删除")}
+                      disabled={!canManage}
                       icon={<DeleteOutlined />}
                     />
                   </Popconfirm>
@@ -265,104 +404,169 @@ export function RatholePage() {
           onOk={() =>
             form
               .validateFields()
-              .catch(rejectInvalidForm)
-              .then(async (v) => {
-                const payload = {
-                  ...v,
-                  config_toml: applyClientProxy(
-                    v.config_toml,
-                    v.mode,
-                    v.proxy_url,
-                  ),
-                };
-                await validateRatholeProfile(payload);
-                save.mutate(v);
-              })
-              .catch(() => {})
+              .then((v) => save.mutate(v))
+              .catch(reportFormValidation)
           }
         >
           <Form form={form} layout="vertical">
-            <Form.Item
-              name="name"
-              label={t("名称")}
-              rules={[{ required: true }]}
-            >
-              <Input />
-            </Form.Item>
-            <Form.Item name="mode" label={t("运行模式")}>
-              <Select
-                options={[
-                  { value: "auto", label: t("自动") },
-                  { value: "server", label: t("服务端") },
-                  { value: "client", label: t("客户端") },
-                ]}
-              />
-            </Form.Item>
-            <Alert
-              type="info"
-              showIcon
-              message={t(
-                "客户端代理只影响客户端连接服务端的出站连接；控制流和映射数据会复用同一条已建立的代理隧道，返回方向也会沿该隧道传输。",
-              )}
-              style={{ marginBottom: 12 }}
+            <Radio.Group
+              value={simple}
+              onChange={(e) => changeEditor(e.target.value)}
+              optionType="button"
+              buttonStyle="solid"
+              style={{ marginBottom: 16 }}
+              options={[
+                { value: true, label: t("表单配置") },
+                { value: false, label: "TOML" },
+              ]}
             />
-            <Form.Item
-              name="proxy_url"
-              label={t("客户端出站代理（可选）")}
-              extra={t(
-                "填写 socks5:// 或 http:// 地址，例如 socks5://user:password@127.0.0.1:1080；留空表示直连。",
+            <div className="tunnel-grid">
+              <Form.Item
+                name="name"
+                label={t("名称")}
+                rules={[{ required: true }]}
+              >
+                <Input />
+              </Form.Item>
+              <Form.Item name="timing" label={t("保存后生效方式")}>
+                <Radio.Group
+                  optionType="button"
+                  buttonStyle="solid"
+                  options={[
+                    { value: "now", label: t("立即生效") },
+                    { value: "later", label: t("定时生效") },
+                  ]}
+                />
+              </Form.Item>
+              {timing === "later" && (
+                <Form.Item
+                  name="when"
+                  label={t("生效时间")}
+                  rules={[
+                    { required: true, message: t("请选择生效时间") },
+                    {
+                      validator: (_, value?: Dayjs) =>
+                        !value || value.isAfter(dayjs())
+                          ? Promise.resolve()
+                          : Promise.reject(
+                              new Error(t("生效时间必须晚于当前时间")),
+                            ),
+                    },
+                  ]}
+                >
+                  <DatePicker
+                    showTime
+                    format="YYYY-MM-DD HH:mm:ss"
+                    style={{ width: "100%" }}
+                  />
+                </Form.Item>
               )}
-            >
-              <Input
-                disabled={mode === "server"}
-                placeholder="socks5://127.0.0.1:1080"
-              />
-            </Form.Item>
-            <Space wrap className="rathole-template-actions">
-              <Button
-                onClick={() =>
-                  form.setFieldsValue({
-                    config_toml: serverTemplate,
-                    proxy_url: "",
-                  })
-                }
-              >
-                {t("服务端模板")}
-              </Button>
-              <Button
-                onClick={() =>
-                  form.setFieldsValue({ config_toml: clientTemplate })
-                }
-              >
-                {t("客户端模板")}
-              </Button>
-              <Button
-                onClick={async () => {
-                  const k = await generateRatholeKeypair();
-                  Modal.info({
-                    className: "rathole-key-modal",
-                    title: t("Noise 密钥对"),
-                    content: (
-                      <pre>{`Private Key:\n${k.private_key}\n\nPublic Key:\n${k.public_key}`}</pre>
-                    ),
-                  });
-                }}
-              >
-                {t("生成 Noise 密钥")}
-              </Button>
-            </Space>
-            <Form.Item
-              className="rathole-config-field"
-              name="config_toml"
-              label="TOML"
-              rules={[{ required: true }]}
-            >
-              <Input.TextArea autoSize={{ minRows: 18, maxRows: 30 }} />
-            </Form.Item>
+            </div>
+            {simple ? (
+              <>
+                <Form.Item name="mode" label={t("运行模式")}>
+                  <Radio.Group
+                    onChange={(e) => {
+                      form.setFieldsValue({
+                        controlHost:
+                          e.target.value === "server" ? "0.0.0.0" : "",
+                        mappingHost: "127.0.0.1",
+                        localPort: 8080,
+                        lastPort: undefined,
+                        serviceName: "",
+                      });
+                    }}
+                    options={[
+                      { value: "client", label: t("客户端映射") },
+                      { value: "server", label: t("服务端端口池") },
+                    ]}
+                  />
+                </Form.Item>
+                <TunnelInputs server={mode === "server"} />
+              </>
+            ) : (
+              <>
+                <Form.Item name="mode" label={t("运行模式")}>
+                  <Select
+                    options={[
+                      { value: "auto", label: t("自动") },
+                      { value: "server", label: t("服务端") },
+                      { value: "client", label: t("客户端") },
+                    ]}
+                  />
+                </Form.Item>
+                <Alert
+                  type="info"
+                  showIcon
+                  message={t(
+                    "客户端代理只影响客户端连接服务端的出站连接；控制流和映射数据会复用同一条已建立的代理隧道，返回方向也会沿该隧道传输。",
+                  )}
+                  style={{ marginBottom: 12 }}
+                />
+                <Form.Item
+                  name="proxy_url"
+                  label={t("客户端出站代理（可选）")}
+                  extra={t(
+                    "填写 socks5:// 或 http:// 地址，例如 socks5://user:password@127.0.0.1:1080；留空表示直连。",
+                  )}
+                >
+                  <Input
+                    disabled={mode === "server"}
+                    placeholder="socks5://127.0.0.1:1080"
+                  />
+                </Form.Item>
+                <Space wrap className="rathole-template-actions">
+                  <Button
+                    onClick={() =>
+                      form.setFieldsValue({
+                        mode: "server",
+                        config_toml: serverTemplate,
+                        proxy_url: "",
+                      })
+                    }
+                  >
+                    {t("服务端模板")}
+                  </Button>
+                  <Button
+                    onClick={() =>
+                      form.setFieldsValue({
+                        mode: "client",
+                        config_toml: clientTemplate,
+                        proxy_url: "",
+                      })
+                    }
+                  >
+                    {t("客户端模板")}
+                  </Button>
+                  <Button
+                    onClick={async () => {
+                      const k = await generateRatholeKeypair();
+                      Modal.info({
+                        className: "rathole-key-modal",
+                        title: t("Noise 密钥对"),
+                        content: (
+                          <pre>{`Private Key:\n${k.private_key}\n\nPublic Key:\n${k.public_key}`}</pre>
+                        ),
+                      });
+                    }}
+                  >
+                    {t("生成 Noise 密钥")}
+                  </Button>
+                </Space>
+                <Form.Item
+                  className="rathole-config-field"
+                  name="config_toml"
+                  label="TOML"
+                  rules={[{ required: true }]}
+                >
+                  <Input.TextArea autoSize={{ minRows: 18, maxRows: 30 }} />
+                </Form.Item>
+              </>
+            )}
             <Form.Item
               name="enabled"
               valuePropName="checked"
-              label={t("随后台启动")}
+              label={t("生效时启动并随后台自动运行")}
             >
               <Switch />
             </Form.Item>
@@ -394,7 +598,7 @@ export function RatholePage() {
             </Typography.Title>
             <Typography.Paragraph>
               {t(
-                "先在公网机器创建“服务端”配置，再在内网机器创建“客户端”配置。两边的 remote_addr、服务名称和 token 必须对应；服务端 bind_addr 是公网监听地址，客户端 local_addr 是内网实际服务地址。",
+                "表单模式下先在服务端指定控制端口、令牌和映射范围，客户端填写相同协议和令牌，选择其中一个映射端口即可。原生 TOML 模式下先在公网机器创建“服务端”配置，再在内网机器创建“客户端”配置。两边的 remote_addr、服务名称和 token 必须对应；服务端 bind_addr 是公网监听地址，客户端 local_addr 是内网实际服务地址。",
               )}
             </Typography.Paragraph>
             <Divider orientation="left">{t("服务端示例")}</Divider>

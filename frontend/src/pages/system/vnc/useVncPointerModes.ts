@@ -7,6 +7,12 @@ import {
   TrackpadGesture,
 } from "./vncInput";
 
+// Overlay controls (such as Fit to window) must receive native taps even
+// when trackpad mode captures touch events on the surrounding stage.
+function isViewerControl(event: Event) {
+  return event.target instanceof Element && Boolean(event.target.closest("button"));
+}
+
 type CaptureDocument = Document & { captureElement?: Element | null };
 
 // MouseEvent.buttons bit for each MouseEvent.button value.
@@ -280,6 +286,7 @@ export function useVncPointerModes({
     };
 
     const handleStart = (event: TouchEvent) => {
+      if (isViewerControl(event)) return;
       if (!surface.element(stage)) {
         return;
       }
@@ -296,6 +303,7 @@ export function useVncPointerModes({
       placeCursor();
     };
     const handleMove = (event: TouchEvent) => {
+      if (isViewerControl(event)) return;
       swallow(event);
       apply(gesture.move(touchPoints(event.touches)));
       if (gesture.hasMoved) {
@@ -303,6 +311,7 @@ export function useVncPointerModes({
       }
     };
     const handleEnd = (event: TouchEvent) => {
+      if (isViewerControl(event)) return;
       swallow(event);
       if (event.touches.length === 0) {
         clearLongPress();
@@ -385,6 +394,7 @@ export function useVncPointerModes({
       usedRef.current();
     };
     const handleTouchStart = (event: TouchEvent) => {
+      if (isViewerControl(event)) return;
       if (!surface.element(stage) || event.touches.length !== 1) {
         return;
       }
@@ -403,6 +413,7 @@ export function useVncPointerModes({
       fire(point.x, point.y);
     };
     const handleMouseDown = (event: MouseEvent) => {
+      if (isViewerControl(event)) return;
       if (
         event.button !== LEFT_BUTTON ||
         !event.isTrusted ||
@@ -414,6 +425,7 @@ export function useVncPointerModes({
       event.stopPropagation();
     };
     const handleMouseUp = (event: MouseEvent) => {
+      if (isViewerControl(event)) return;
       if (
         event.button !== LEFT_BUTTON ||
         !event.isTrusted ||

@@ -3,7 +3,8 @@ import type { PaginationProps } from "antd";
 import { t } from "../../i18n";
 
 export const standardTablePaginationProps = {
-  pageSize: 10,
+  defaultPageSize: 10,
+  showLessItems: true,
   pageSizeOptions: [10, 20, 50, 100],
   responsive: true,
   showQuickJumper: true,

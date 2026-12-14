@@ -1,3 +1,5 @@
+import { downloadTable, saveBlob } from "../utils/tableExport/downloadTable";
+import type { ExportFormat } from "../utils/tableExport/workbook";
 import { apiClient } from "./client";
 
 function filenameFromDisposition(header?: string) {
@@ -10,6 +12,7 @@ export async function downloadCsv(
   path: string,
   params: Record<string, unknown>,
   fallbackName: string,
+  format: ExportFormat = "csv",
 ) {
   const response = await apiClient.get<Blob>(path, {
     params,
@@ -19,13 +22,10 @@ export async function downloadCsv(
   const name =
     filenameFromDisposition(response.headers["content-disposition"]) ??
     fallbackName;
-  const url = window.URL.createObjectURL(response.data);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  window.URL.revokeObjectURL(url);
+  if (format === "xlsx") {
+    await downloadTable({ csv: response.data }, format, name);
+  } else {
+    saveBlob(response.data, name);
+  }
   return Number(response.headers["x-total-count"] ?? 0);
 }

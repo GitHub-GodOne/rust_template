@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::PathBuf,
+    path::Path,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -35,12 +35,12 @@ fn basic(username: &str, password: &str) -> String {
     )
 }
 
-fn site_payload(extra: serde_json::Value) -> serde_json::Value {
+fn site_payload(root: &Path, extra: serde_json::Value) -> serde_json::Value {
     let mut payload = serde_json::json!({
         "key": "locked-site",
         "name": "密码保护站点",
         "url_path": "/locked-static",
-        "local_root": "storage/static-hosting/locked-tests",
+        "local_root": root,
         "index_file": "index.html",
         "directory_listing": true,
         "enabled": true,
@@ -60,10 +60,9 @@ async fn static_site_directories_can_require_a_password_and_list_over_index() {
         seed::<App>(&ctx).await.unwrap();
         let token = admin_token(&request).await;
         let (auth_key, auth_value) = prepare_data::auth_header(&token);
-        let root = PathBuf::from("storage/static-hosting/locked-tests");
-        if root.exists() {
-            fs::remove_dir_all(&root).unwrap();
-        }
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let site_payload = |extra| site_payload(root, extra);
 
         let missing_password = request
             .post("/api/admin/static-sites")
@@ -178,7 +177,102 @@ async fn static_site_directories_can_require_a_password_and_list_over_index() {
             .add_header(auth_key, auth_value)
             .await;
         assert_eq!(delete_site.status_code(), 200);
-        fs::remove_dir_all(root).unwrap();
     })
     .await;
+}
+
+#[tokio::test]
+#[serial]
+async fn static_site_loopback_mounts_follow_edits_and_release_ports() {
+    use serde_json::json;
+    use std::net::TcpListener;
+
+    request::<App, _, _>(|request, ctx| async move {
+        seed::<App>(&ctx).await.unwrap();
+        let token = admin_token(&request).await;
+        let (key, auth) = prepare_data::auth_header(&token);
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("private")).unwrap();
+        fs::write(root.join("private/report.txt"), b"report").unwrap();
+        let occupied = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+        let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+        let create = |payload| request.post("/api/admin/static-sites")
+            .add_header(key.clone(), auth.clone()).json(&site_payload(root, payload));
+        let edit = |payload| request.put("/api/admin/static-sites/locked-site")
+            .add_header(key.clone(), auth.clone()).json(&site_payload(root, payload));
+        let remove = |id| request.delete(&format!("/api/admin/static-sites/{id}"))
+            .add_header(key.clone(), auth.clone());
+
+        assert_eq!(create(json!({
+            "local_port": port, "local_url_path": "/manual/",
+            "access_rules": [{"path":"private", "username":"alice", "password":"open-sesame"}]
+        })).await.status_code(), 200);
+        let response = client.get(url("/manual?lang=zh")).send().await.unwrap();
+        assert_eq!(response.url().path(), "/manual/");
+        assert_eq!(response.url().query(), Some("lang=zh"));
+        let listing = response.text().await.unwrap();
+        assert!(listing.contains(r#"href="/manual/private/""#));
+        assert_eq!(client.get(url("/manual/private/report.txt")).send().await.unwrap().status(), 401);
+        let report = client.get(url("/manual/private/report.txt")).basic_auth("alice", Some("open-sesame"))
+            .send().await.unwrap();
+        assert_eq!(report.text().await.unwrap(), "report");
+        assert_eq!(request.get("/locked-static/private/report.txt").await.status_code(), 401);
+        assert_eq!(client.get(url("/api/admin/static-sites")).send().await.unwrap().status(), 404);
+        assert_eq!(client.post(url("/manual/")).send().await.unwrap().status(), 405);
+
+        // An occupied port rejects the change and both existing URLs keep working.
+        let rejected = edit(json!({"local_port": busy_port, "local_url_path": "/failed"})).await;
+        assert_eq!(rejected.status_code(), 400);
+        assert!(rejected.text().contains(&busy_port.to_string()));
+        assert_eq!(client.head(url("/manual/")).send().await.unwrap().status(), 200);
+        // Old clients that omit the port preserve it; path-only edits take effect immediately.
+        assert_eq!(edit(json!({"local_url_path":"/new"})).await.status_code(), 200);
+        assert_eq!(client.get(url("/manual/")).send().await.unwrap().status(), 404);
+        assert_eq!(client.get(url("/new/private/report.txt")).send().await.unwrap().status(), 401);
+        let peer = |mount| json!({"key":"peer", "url_path":"/peer", "local_port":port, "local_url_path":mount});
+        assert_eq!(create(peer("/new")).await.status_code(), 400);
+        assert_eq!(create(peer("/")).await.status_code(), 200);
+        assert_eq!(client.head(url("/")).send().await.unwrap().status(), 200);
+        assert_eq!(client.head(url("/new/private/report.txt")).send().await.unwrap().status(), 401);
+        assert_eq!(edit(json!({"local_port":null})).await.status_code(), 200);
+        assert_eq!(client.head(url("/new/private/report.txt")).send().await.unwrap().status(), 404);
+        assert_eq!(request.get("/locked-static/private/report.txt").await.status_code(), 401);
+        assert_eq!(remove("peer").await.status_code(), 200);
+        let released = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        drop(released);
+        assert_eq!(edit(json!({"local_port": port, "enabled":false})).await.status_code(), 200);
+        let released = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        drop(released);
+        assert_eq!(edit(json!({"enabled":true})).await.status_code(), 200);
+        assert_eq!(client.head(url("/new/")).send().await.unwrap().status(), 200);
+
+        // Restart through the same serve hook as the CLI, using ephemeral ports.
+        use loco_rs::{app::Hooks, boot::ServeParams};
+        App::on_shutdown(&ctx).await;
+        let restart_ctx = ctx.clone();
+        let server = tokio::spawn(async move {
+            App::serve(axum::Router::new(), &restart_ctx, &ServeParams {
+                port: 0,
+                binding: "127.0.0.1".into(),
+            }).await.unwrap();
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Ok(response) = client.get(url("/new/private/report.txt")).send().await {
+                    if response.status() == 401 {
+                        break;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }).await.expect("restore persisted port, path and access rules");
+        assert_eq!(remove("locked-site").await.status_code(), 200);
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+        server.abort();
+        let _ = server.await;
+    }).await;
 }

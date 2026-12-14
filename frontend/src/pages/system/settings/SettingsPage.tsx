@@ -21,6 +21,7 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   type DictItemRecord,
   type DictTypeRecord,
@@ -48,8 +49,18 @@ import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import { t } from "../../../i18n";
+import { useAuthStore } from "../../../stores/auth";
+import { CertificateSettingsPanel } from "./CertificateSettingsPanel";
+import { ChatSettingsPanel } from "./ChatSettingsPanel";
+import { DatabaseSourcesPanel } from "./DatabaseSourcesPanel";
+import { DdnsSettingsPanel } from "./DdnsSettingsPanel";
 import { PrimaryDatabasePanel } from "./PrimaryDatabasePanel";
+import { ProjectConfigPanel } from "./ProjectConfigPanel";
+import { VisibilityPanel } from "./VisibilityPanel";
+import { settingsAccess } from "./settingsAccess";
 
 type IpAccessForm = {
   allowlist: string;
@@ -127,7 +138,7 @@ function SecurityIpAccessPanel() {
     <Card
       className="admin-card"
       title={t("后台访问黑白名单")}
-      loading={settingsQuery.isLoading}
+      loading={settingsQuery.isFetching}
     >
       <Alert
         showIcon
@@ -181,13 +192,60 @@ const valueTypeOptions = [
 ];
 
 export function SettingsPage() {
-  const [settingPage, setSettingPage] = useState(1);
+  const [params, setParams] = useSearchParams();
+  const hasPermission = useAuthStore((s) => s.hasPermission);
+  const isSuper = useAuthStore((s) =>
+    s.roles.some((role) => role.code === "super_admin"),
+  );
+  const permitted = (key: string) =>
+    settingsAccess[key].some(hasPermission) &&
+    (!["visibility", "project"].includes(key) || isSuper) &&
+    (key !== "primary" || hasPermission("system:database:manage"));
+  const requested = params.get("tab") ?? "settings";
+  const activeTab =
+    Object.hasOwn(settingsAccess, requested) && permitted(requested)
+      ? requested
+      : Object.keys(settingsAccess).find(permitted);
+  const networkTabs = [
+    ...(hasPermission("system:ddns:view")
+      ? [
+          {
+            key: "ipv6",
+            label: t("共享认证与 IPv6"),
+            children: <DdnsSettingsPanel />,
+          },
+        ]
+      : []),
+    ...(hasPermission("system:certificate:list")
+      ? [
+          {
+            key: "certificates",
+            label: t("证书与隧道"),
+            children: <CertificateSettingsPanel />,
+          },
+        ]
+      : []),
+  ];
+  const panel =
+    networkTabs.find((item) => item.key === params.get("panel"))?.key ??
+    networkTabs[0]?.key;
+
+  const {
+    page: settingPage,
+    setPage: setSettingPage,
+    pageSize: settingPageSize,
+    onChange: changeSettingPage,
+  } = useServerPagination();
   const [settingKeyword, setSettingKeyword] = useState("");
   const [editingSetting, setEditingSetting] = useState<SettingRecord | null>(
     null,
   );
   const [settingOpen, setSettingOpen] = useState(false);
-  const [dictPage, setDictPage] = useState(1);
+  const {
+    page: dictPage,
+    pageSize: dictPageSize,
+    onChange: changeDictPage,
+  } = useServerPagination();
   const [selectedDictTypeId, setSelectedDictTypeId] = useState<number>();
   const [editingDictType, setEditingDictType] = useState<DictTypeRecord | null>(
     null,
@@ -202,25 +260,28 @@ export function SettingsPage() {
   const [dictItemForm] = Form.useForm<SaveDictItemParams>();
   const queryClient = useQueryClient();
 
-  const settingsQuery = useQuery({
-    queryKey: ["admin-settings", settingPage, settingKeyword],
-    queryFn: () =>
-      fetchSettings({
-        page: settingPage,
-        page_size: 10,
-        keyword: settingKeyword || undefined,
-      }),
-  });
-  const dictTypesQuery = useQuery({
-    queryKey: ["admin-dict-types", dictPage],
-    queryFn: () => fetchDictTypes({ page: dictPage, page_size: 10 }),
-  });
+  const settingsQuery = useTableQuery(
+    ["admin-settings"],
+    fetchSettings,
+    {
+      page: settingPage,
+      page_size: settingPageSize,
+      keyword: settingKeyword || undefined,
+    },
+    { enabled: activeTab === "settings" },
+  );
+  const dictTypesQuery = useTableQuery(
+    ["admin-dict-types"],
+    fetchDictTypes,
+    { page: dictPage, page_size: dictPageSize },
+    { enabled: activeTab === "dicts" },
+  );
   const activeDictTypeId =
     selectedDictTypeId ?? dictTypesQuery.data?.items[0]?.id;
   const dictItemsQuery = useQuery({
     queryKey: ["admin-dict-items", activeDictTypeId],
     queryFn: () => fetchDictItems(activeDictTypeId ?? 0),
-    enabled: Boolean(activeDictTypeId),
+    enabled: activeTab === "dicts" && Boolean(activeDictTypeId),
   });
 
   const saveSettingMutation = useMutation({
@@ -464,14 +525,15 @@ export function SettingsPage() {
       icon={<ControlOutlined />}
     >
       <Tabs
+        activeKey={activeTab}
+        onChange={(tab) => setParams({ tab })}
+        destroyInactiveTabPane
         items={[
           {
             key: "settings",
             label: t("系统配置"),
             children: (
               <Space direction="vertical" size="middle" className="full-width">
-                <PrimaryDatabasePanel />
-                <SecurityIpAccessPanel />
                 <Space wrap>
                   <Input.Search
                     allowClear
@@ -507,15 +569,59 @@ export function SettingsPage() {
                 </Space>
                 <DataTable<SettingRecord>
                   columns={settingColumns}
+                  pageSource={settingsQuery.pageSource}
                   dataSource={settingsQuery.data?.items ?? []}
-                  loading={settingsQuery.isLoading}
+                  loading={settingsQuery.isFetching}
                   pagination={{
                     current: settingPage,
+                    pageSize: settingPageSize,
                     total: settingsQuery.data?.total ?? 0,
-                    onChange: setSettingPage,
+                    onChange: changeSettingPage,
                   }}
                 />
               </Space>
+            ),
+          },
+          {
+            key: "project",
+            label: t("项目配置"),
+            children: <ProjectConfigPanel />,
+          },
+          {
+            key: "chat",
+            label: t("在线聊天"),
+            children: <ChatSettingsPanel />,
+          },
+          {
+            key: "visibility",
+            label: t("数据隔离"),
+            children: <VisibilityPanel />,
+          },
+          {
+            key: "connections",
+            label: t("数据库连接"),
+            children: <DatabaseSourcesPanel />,
+          },
+          {
+            key: "primary",
+            label: t("主数据库生命周期"),
+            children: <PrimaryDatabasePanel />,
+          },
+          {
+            key: "access",
+            label: t("后台访问白名单"),
+            children: <SecurityIpAccessPanel />,
+          },
+          {
+            key: "cloudflare",
+            label: "Cloudflare",
+            children: (
+              <Tabs
+                activeKey={panel}
+                items={networkTabs}
+                destroyInactiveTabPane
+                onChange={(panel) => setParams({ tab: "cloudflare", panel })}
+              />
             ),
           },
           {
@@ -561,27 +667,29 @@ export function SettingsPage() {
                 />
                 <DataTable<DictTypeRecord>
                   columns={dictTypeColumns}
+                  pageSource={dictTypesQuery.pageSource}
                   dataSource={dictTypesQuery.data?.items ?? []}
-                  loading={dictTypesQuery.isLoading}
+                  loading={dictTypesQuery.isFetching}
                   rowClassName={(record) =>
                     record.id === activeDictTypeId ? "selected-list-item" : ""
                   }
                   pagination={{
                     current: dictPage,
+                    pageSize: dictPageSize,
                     total: dictTypesQuery.data?.total ?? 0,
-                    onChange: setDictPage,
+                    onChange: changeDictPage,
                   }}
                 />
                 <DataTable<DictItemRecord>
                   columns={dictItemColumns}
                   dataSource={dictItemsQuery.data ?? []}
-                  loading={dictItemsQuery.isLoading}
+                  loading={dictItemsQuery.isFetching}
                   pagination={false}
                 />
               </Space>
             ),
           },
-        ]}
+        ].filter((item) => permitted(item.key))}
       />
       <Modal
         title={editingSetting ? t("编辑配置") : t("新增配置")}

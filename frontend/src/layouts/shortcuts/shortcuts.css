@@ -1,0 +1,33 @@
+.shortcut-master,
+.shortcut-row,
+.shortcut-footer {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.shortcut-master,
+.shortcut-footer {
+	justify-content: space-between;
+}
+.shortcut-master {
+	margin: 14px 0;
+}
+.shortcut-rows {
+	max-height: min(48dvh, 440px);
+	overflow: auto;
+	margin-top: 12px;
+}
+.shortcut-row {
+	padding: 7px 0;
+	border-bottom: 1px solid var(--ant-color-border-secondary, #8883);
+}
+.shortcut-row > span {
+	flex: 1;
+	min-width: 0;
+}
+.shortcut-hint {
+	display: block;
+	margin-top: 12px;
+	font-size: 12px;
+	color: var(--ant-color-text-secondary, currentColor);
+}

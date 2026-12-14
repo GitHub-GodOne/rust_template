@@ -16,7 +16,8 @@ import {
   Typography,
   message,
 } from "antd";
-import { forwardRef, useState } from "react";
+import { forwardRef, useState, useSyncExternalStore } from "react";
+import { clipboardEnabled, pasteIntoRemote, setClipboardEnabled, subscribeClipboard, type SendClipboard } from "./remoteClipboard";
 import { t } from "../../../i18n";
 import {
   KEYS,
@@ -27,29 +28,7 @@ import {
   SHORTCUT_GROUP_LABELS,
   VNC_SHORTCUTS,
   type VncShortcutGroup,
-  letterKey,
 } from "./vncInput";
-
-/** Pressed on the remote computer once its clipboard holds the text. */
-const PASTE_KEYS: KeyStroke[] = [KEYS.ctrl, letterKey("v")];
-/** Gives the server time to apply the new clipboard before Ctrl+V. */
-const PASTE_DELAY_MS = 200;
-type SendClipboard = (text: string, paste?: boolean) => boolean | "typed";
-
-/** Puts `text` on the remote clipboard and presses Ctrl+V there. */
-function pasteIntoRemote(
-  text: string,
-  onPasteToRemote: SendClipboard,
-  onStrokes: (strokes: KeyStroke[]) => void,
-) {
-  const sent = onPasteToRemote(text, true);
-  if (!sent) {
-    return false;
-  }
-  if (sent !== "typed")
-    window.setTimeout(() => onStrokes(PASTE_KEYS), PASTE_DELAY_MS);
-  return true;
-}
 
 /**
  * Text on this device's clipboard, or null when the browser refuses (no
@@ -410,6 +389,7 @@ export function RemoteClipboardDrawer({
   onTypeText,
 }: ClipboardDrawerProps) {
   const [text, setText] = useState("");
+  const sharing = useSyncExternalStore(subscribeClipboard, clipboardEnabled);
 
   const readClipboard = async () => {
     const local = await readLocalClipboard();
@@ -446,6 +426,10 @@ export function RemoteClipboardDrawer({
       onClose={onClose}
     >
       <section className="vnc-shortcut-group">
+        <Space className="vnc-shortcut-group">
+          <Switch checked={sharing} onChange={setClipboardEnabled} aria-label={t("共享文本剪贴板")} />
+          <span>{t("共享文本剪贴板")}</span>
+        </Space>
         <h4>{t("发送到远程电脑")}</h4>
         <Input.TextArea
           value={text}

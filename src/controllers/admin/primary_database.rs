@@ -7,7 +7,7 @@
 
 #![allow(clippy::missing_errors_doc)]
 
-use std::{env, fs, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 use loco_rs::prelude::*;
 use migration::{Migrator, MigratorTrait};
@@ -15,8 +15,6 @@ use sea_orm::{
     ActiveModelTrait, ConnectOptions, ConnectionTrait, Database, EntityTrait, IntoActiveModel, Set,
 };
 use serde::{Deserialize, Serialize};
-use serde_yaml::{Mapping, Value};
-use tokio::time::sleep;
 use url::Url;
 
 use crate::{
@@ -25,6 +23,7 @@ use crate::{
     errors::{ApiError, ApiResult},
     models::_entities::users,
     responses::{self, ApiResponse},
+    services::{project_config, restart},
     setup::seed_embedded_defaults,
 };
 
@@ -46,7 +45,7 @@ pub struct ApplyPrimaryDatabaseParams {
     #[serde(default)]
     pub reinitialize: bool,
     pub confirm_phrase: Option<String>,
-    /// When true, exits after writing the override so a service supervisor can restart it.
+    /// When true, restarts the server after writing the override.
     #[serde(default)]
     pub restart: bool,
 }
@@ -99,6 +98,10 @@ pub async fn apply(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:database:manage").await?;
     require_reauth(&ctx, &session).await?;
+    let _lock = project_config::WRITES.lock().await;
+    if restart::pending() {
+        return Err(ApiError::bad_request("服务正在重启"));
+    }
     if params.reinitialize
         && params.confirm_phrase.as_deref().map(str::trim) != Some(REINITIALIZE_CONFIRM_PHRASE)
     {
@@ -108,10 +111,11 @@ pub async fn apply(
     }
 
     let target_uri = if let Some(connection_id) = params.connection_id {
-        let (uri, _, _) = crate::controllers::admin::backups::resolve_backup_database(
+        let (uri, _, _) = crate::controllers::admin::backups::resolve_database(
             &ctx,
             actor.id,
             Some(connection_id),
+            true,
         )
         .await?;
         uri
@@ -172,7 +176,7 @@ pub async fn apply(
     database.close().await.ok();
 
     let path = override_path(&ctx);
-    write_database_override(&path, &target_uri)?;
+    project_config::write_database_override(&ctx.environment, &target_uri)?;
     let result = ApplyPrimaryDatabaseResult {
         engine: database_engine(&target_uri),
         masked_uri: mask_uri(&target_uri),
@@ -182,10 +186,7 @@ pub async fn apply(
         restart_scheduled: params.restart,
     };
     if params.restart {
-        tokio::spawn(async {
-            sleep(Duration::from_millis(750)).await;
-            std::process::exit(1);
-        });
+        restart::schedule();
     }
     Ok(responses::ok(result))
 }
@@ -216,46 +217,7 @@ fn mask_uri(uri: &str) -> String {
 }
 
 fn override_path(ctx: &AppContext) -> PathBuf {
-    let folder = env::var_os("LOCO_CONFIG_FOLDER")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("config"));
-    folder.join(format!("{}.local.yaml", ctx.environment))
-}
-
-fn write_database_override(path: &PathBuf, uri: &str) -> ApiResult<()> {
-    let mut root = if path.is_file() {
-        let content = fs::read_to_string(path)
-            .map_err(|error| ApiError::internal(format!("读取配置文件失败：{error}")))?;
-        serde_yaml::from_str::<Value>(&content)
-            .map_err(|error| ApiError::internal(format!("解析配置文件失败：{error}")))?
-    } else {
-        Value::Mapping(Mapping::new())
-    };
-    let root_map = root
-        .as_mapping_mut()
-        .ok_or_else(|| ApiError::internal("配置文件根节点必须是 YAML 对象"))?;
-    let database_key = Value::String("database".to_string());
-    let database = root_map
-        .entry(database_key)
-        .or_insert_with(|| Value::Mapping(Mapping::new()));
-    let database_map = database
-        .as_mapping_mut()
-        .ok_or_else(|| ApiError::internal("配置文件 database 节点必须是 YAML 对象"))?;
-    database_map.insert(
-        Value::String("uri".to_string()),
-        Value::String(uri.to_string()),
-    );
-    let content = serde_yaml::to_string(&root)
-        .map_err(|error| ApiError::internal(format!("生成配置文件失败：{error}")))?;
-    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    fs::create_dir_all(parent)
-        .map_err(|error| ApiError::internal(format!("创建配置目录失败：{error}")))?;
-    let temporary = parent.join(format!(".primary-database-{}.tmp", std::process::id()));
-    fs::write(&temporary, content)
-        .map_err(|error| ApiError::internal(format!("写入配置文件失败：{error}")))?;
-    fs::rename(&temporary, path)
-        .map_err(|error| ApiError::internal(format!("替换配置文件失败：{error}")))?;
-    Ok(())
+    project_config::folder().join(format!("{}.local.yaml", ctx.environment))
 }
 
 async fn connect_target(uri: &str) -> ApiResult<DatabaseConnection> {

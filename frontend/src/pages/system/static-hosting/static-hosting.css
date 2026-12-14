@@ -1,4 +1,15 @@
 /* Password protection and listing options for hosted static sites. */
+.sh-local-address {
+	display: flex;
+	grid-column: 1 / -1;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 12px;
+	padding: 9px 12px;
+	border-top: 1px solid var(--ant-color-border-secondary, #ebe5dd);
+	overflow-wrap: anywhere;
+}
+
 .sh-option.is-nested {
 	padding-left: 28px;
 	background: #fcfaf7;

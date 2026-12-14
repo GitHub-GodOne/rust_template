@@ -31,7 +31,6 @@ import {
   Empty,
   Input,
   Modal,
-  Pagination,
   Segmented,
   Select,
   Space,
@@ -80,6 +79,7 @@ import {
 } from "../../../api/admin/uploads";
 import { Form } from "../../../components/Form";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { StandardTablePagination } from "../../../components/admin/StandardTablePagination";
 import { FinderItems } from "../../../components/admin/finder/FinderItems";
 import {
   FinderProgress,
@@ -310,7 +310,7 @@ function applyTreeChildren(
 
 export function UploadsPage() {
   const [page, setPage] = useState(1);
-  const [pageSize] = useState(60);
+  const [pageSize, setPageSize] = useState(60);
   const [keyword, setKeyword] = useState("");
   const [status, setStatus] = useState<string | undefined>("active");
   const [profileId, setProfileId] = useState<number>();
@@ -1412,6 +1412,10 @@ export function UploadsPage() {
     ? finderItems.find((item) => item.key === selectedKey)?.name
     : undefined;
 
+  const refreshListing = () => {
+    void uploadsQuery.refetch();
+    void browserQuery.refetch();
+  };
   const createMenuItems: MenuProps["items"] = [
     {
       key: "upload",
@@ -1563,10 +1567,7 @@ export function UploadsPage() {
                   />
                 }
                 aria-label={t("刷新")}
-                onClick={() => {
-                  void uploadsQuery.refetch();
-                  void browserQuery.refetch();
-                }}
+                onClick={refreshListing}
               />
             </Tooltip>
             <Dropdown
@@ -1686,14 +1687,17 @@ export function UploadsPage() {
               )
         }
         statusAside={
-          managedTotal > pageSize ? (
-            <Pagination
-              simple
+          managedTotal > 0 ? (
+            <StandardTablePagination
               size="small"
               current={page}
               pageSize={pageSize}
               total={managedTotal}
-              onChange={(nextPage) => setPage(nextPage)}
+              pageSizeOptions={[20, 40, 60, 100]}
+              onChange={(next, size) => {
+                setPage(size === pageSize ? next : 1);
+                setPageSize(size);
+              }}
             />
           ) : (
             [selectedProfile?.name, selectedBucket?.bucket]
@@ -1718,9 +1722,18 @@ export function UploadsPage() {
           onFiles={enqueueFiles}
         >
           <FinderItems
+            backgroundMenu={[
+              ...(canUpload ? createMenuItems : []),
+              {
+                key: "refresh",
+                label: t("刷新"),
+                icon: <ReloadOutlined />,
+                onClick: refreshListing,
+              },
+            ]}
             items={finderItems}
             view={view}
-            loading={uploadsQuery.isLoading || browserQuery.isLoading}
+            loading={uploadsQuery.isFetching || browserQuery.isFetching}
             selectedKey={selectedKey}
             onSelect={setSelectedKey}
             onOpen={openItem}

@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   DeleteOutlined,
   DownloadOutlined,
@@ -62,6 +63,8 @@ import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { standardTablePaginationProps } from "../../../components/admin/StandardTablePagination";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 import { reportError } from "../../../utils/diagnostics";
 
@@ -112,7 +115,12 @@ export function AiImagesPage() {
   const [editingConfig, setEditingConfig] =
     useState<AiImageConfigRecord | null>(null);
   const [configKeyword, setConfigKeyword] = useState("");
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [selectedUploadIds, setSelectedUploadIds] = useState<number[]>([]);
   const [selectedUploads, setSelectedUploads] = useState<UploadRecord[]>([]);
@@ -143,29 +151,29 @@ export function AiImagesPage() {
     queryKey: ["admin-ai-image-configs"],
     queryFn: fetchAiImageConfigs,
   });
-  const generationsQuery = useQuery({
-    queryKey: ["admin-ai-image-generations", page, keyword],
-    queryFn: () =>
-      fetchAiImageGenerations({
-        page,
-        page_size: 10,
-        keyword: keyword || undefined,
-      }),
-  });
+  const generationsQuery = useTableQuery(
+    ["admin-ai-image-generations"],
+    fetchAiImageGenerations,
+    {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+    },
+  );
   const storageProfilesQuery = useQuery({
     queryKey: ["admin-storage-profiles", "ai-images"],
     queryFn: () => fetchStorageProfiles({ page_size: 100 }),
   });
-  const uploadsQuery = useQuery({
-    queryKey: ["admin-ai-image-upload-picker", pickerKeyword],
-    enabled: pickerOpen,
-    queryFn: () =>
-      fetchUploads({
-        page: 1,
-        page_size: 50,
-        keyword: pickerKeyword || undefined,
-      }),
-  });
+  const uploadsQuery = useTableQuery(
+    ["admin-ai-image-upload-picker"],
+    fetchUploads,
+    {
+      page: 1,
+      page_size: 50,
+      keyword: pickerKeyword || undefined,
+    },
+    { enabled: pickerOpen },
+  );
 
   const configs = configsQuery.data ?? [];
   const filteredConfigs = useMemo(() => {
@@ -551,9 +559,10 @@ export function AiImagesPage() {
             label: t("配置管理"),
             children: (
               <DataTable
-                loading={configsQuery.isLoading}
+                loading={configsQuery.isFetching}
                 columns={configColumns}
                 dataSource={filteredConfigs}
+                allRecords={filteredConfigs.length !== configs.length ? configs : undefined}
                 pagination={false}
                 title={() => (
                   <Space>
@@ -844,13 +853,15 @@ export function AiImagesPage() {
             children: (
               <DataTable
                 columns={generationColumns}
+                pageSource={generationsQuery.pageSource}
                 dataSource={generationsQuery.data?.items ?? []}
-                loading={generationsQuery.isLoading}
+                loading={generationsQuery.isFetching}
                 pagination={{
+                  ...standardTablePaginationProps,
                   current: page,
-                  pageSize: generationsQuery.data?.page_size ?? 10,
+                  pageSize,
                   total: generationsQuery.data?.total ?? 0,
-                  onChange: setPage,
+                  onChange: changePage,
                 }}
                 title={() => (
                   <Space>
@@ -1021,8 +1032,9 @@ export function AiImagesPage() {
               onChange: (keys) => setSelectedUploadIds(keys as number[]),
             }}
             columns={uploadPickerColumns}
+            pageSource={uploadsQuery.pageSource}
             dataSource={uploadsQuery.data?.items ?? []}
-            loading={uploadsQuery.isLoading}
+            loading={uploadsQuery.isFetching}
             pagination={false}
           />
           <Typography.Text type="secondary">

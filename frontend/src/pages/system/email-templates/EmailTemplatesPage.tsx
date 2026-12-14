@@ -1,4 +1,6 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
+  CodeOutlined,
   DeleteOutlined,
   EditOutlined,
   EyeOutlined,
@@ -6,7 +8,7 @@ import {
   PlusOutlined,
   SendOutlined,
 } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Descriptions,
   Drawer,
@@ -17,6 +19,8 @@ import {
   Space,
   Switch,
   Tag,
+  Typography,
+  Tabs,
   message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -24,6 +28,8 @@ import { useState } from "react";
 import {
   type EmailTemplateRecord,
   type RenderedEmailTemplate,
+  type MailProvider,
+  type TemplateSendParams,
   type SaveEmailTemplateParams,
   createEmailTemplate,
   deleteEmailTemplate,
@@ -32,11 +38,13 @@ import {
   testSendEmailTemplate,
   updateEmailTemplate,
 } from "../../../api/admin/emailTemplates";
+import { templateCommands, templateLocals } from "./templateCommands";
 import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 import { reportError } from "../../../utils/diagnostics";
 
@@ -46,21 +54,17 @@ const templateTypeOptions = [
   { value: "marketing", label: t("营销") },
 ];
 
+type ProviderChoice = MailProvider | "default";
+const providerOptions = [
+  { value: "default", label: t("服务端默认") },
+  { value: "smtp", label: "SMTP" },
+  { value: "resend", label: "Resend" },
+];
+const explicitProvider = (value: ProviderChoice) =>
+  value === "default" ? undefined : value;
+
 const defaultVariables = JSON.stringify(
   [{ name: "name", description: t("用户名称") }],
-  null,
-  2,
-);
-
-const defaultLocals = JSON.stringify(
-  {
-    name: "Admin",
-    domain: "http://localhost:5150",
-    host: "http://localhost:5150",
-    verifyToken: "verify-token",
-    resetToken: "reset-token",
-    token: "magic-token",
-  },
   null,
   2,
 );
@@ -83,7 +87,12 @@ function formatJson(value: string) {
 }
 
 export function EmailTemplatesPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [templateType, setTemplateType] = useState<string>();
   const [editing, setEditing] = useState<EmailTemplateRecord | null>(null);
@@ -93,22 +102,31 @@ export function EmailTemplatesPage() {
   );
   const [previewResult, setPreviewResult] =
     useState<RenderedEmailTemplate | null>(null);
+  const [apiTemplate, setApiTemplate] = useState<EmailTemplateRecord | null>(
+    null,
+  );
+  const [commandProvider, setCommandProvider] =
+    useState<ProviderChoice>("default");
   const [testing, setTesting] = useState<EmailTemplateRecord | null>(null);
   const [form] = Form.useForm<SaveEmailTemplateParams>();
   const [previewForm] = Form.useForm<{ locals: string }>();
-  const [testForm] = Form.useForm<{ to: string; locals: string }>();
+  const [testForm] = Form.useForm<{
+    to: string;
+    locals: string;
+    provider: ProviderChoice;
+  }>();
   const queryClient = useQueryClient();
 
-  const templatesQuery = useQuery({
-    queryKey: ["admin-email-templates", page, keyword, templateType],
-    queryFn: () =>
-      fetchEmailTemplates({
-        page,
-        page_size: 10,
-        keyword: keyword || undefined,
-        template_type: templateType,
-      }),
-  });
+  const templatesQuery = useTableQuery(
+    ["admin-email-templates"],
+    fetchEmailTemplates,
+    {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+      template_type: templateType,
+    },
+  );
 
   const saveMutation = useMutation({
     mutationFn: (values: SaveEmailTemplateParams) =>
@@ -140,10 +158,20 @@ export function EmailTemplatesPage() {
       payload,
     }: {
       id: number;
-      payload: { to: string; locals: unknown };
+      payload: TemplateSendParams;
     }) => testSendEmailTemplate(id, payload),
-    onSuccess: () => {
-      message.success(t("测试邮件已提交发送"));
+    onSuccess: (receipt) => {
+      if (receipt.provider === "resend") {
+        message.success(
+          <>
+            {t("Resend 已接收测试邮件")} ·{" "}
+            <Typography.Text copyable>{receipt.message_id}</Typography.Text>
+          </>,
+          10,
+        );
+      } else {
+        message.success(t("SMTP 服务器已接收测试邮件"));
+      }
       setTesting(null);
     },
   });
@@ -174,7 +202,7 @@ export function EmailTemplatesPage() {
     {
       title: t("操作"),
       key: "actions",
-      width: 320,
+      width: 410,
       render: (_, record) => (
         <Space>
           <PermissionButton
@@ -184,7 +212,13 @@ export function EmailTemplatesPage() {
             onClick={() => {
               setPreviewing(record);
               setPreviewResult(null);
-              previewForm.setFieldsValue({ locals: defaultLocals });
+              previewForm.setFieldsValue({
+                locals: JSON.stringify(
+                  templateLocals(record.variables),
+                  null,
+                  2,
+                ),
+              });
             }}
           >
             {t("预览")}
@@ -194,11 +228,29 @@ export function EmailTemplatesPage() {
             icon={<SendOutlined />}
             permission="system:email_template:test"
             onClick={() => {
+              testForm.resetFields();
               setTesting(record);
-              testForm.setFieldsValue({ locals: defaultLocals });
+              testForm.setFieldsValue({
+                locals: JSON.stringify(
+                  templateLocals(record.variables),
+                  null,
+                  2,
+                ),
+              });
             }}
           >
             {t("测试")}
+          </PermissionButton>
+          <PermissionButton
+            size="small"
+            icon={<CodeOutlined />}
+            permission="system:email_template:test"
+            onClick={() => {
+              setCommandProvider("default");
+              setApiTemplate(record);
+            }}
+          >
+            {t("接口命令")}
           </PermissionButton>
           <PermissionButton
             size="small"
@@ -290,12 +342,14 @@ export function EmailTemplatesPage() {
         </Space>
         <DataTable<EmailTemplateRecord>
           columns={columns}
+          pageSource={templatesQuery.pageSource}
           dataSource={templatesQuery.data?.items ?? []}
-          loading={templatesQuery.isLoading}
+          loading={templatesQuery.isFetching}
           pagination={{
             current: page,
+            pageSize,
             total: templatesQuery.data?.total ?? 0,
-            onChange: setPage,
+            onChange: changePage,
           }}
         />
       </Space>
@@ -436,6 +490,51 @@ export function EmailTemplatesPage() {
       </Drawer>
 
       <Modal
+        title={t("模板发送接口")}
+        open={Boolean(apiTemplate)}
+        footer={null}
+        onCancel={() => setApiTemplate(null)}
+        width={720}
+      >
+        {apiTemplate && (
+          <>
+            <Typography.Paragraph>
+              {t(
+                "将 API_TOKEN 设为有模板发送权限的令牌，替换收件人和模板变量。",
+              )}
+            </Typography.Paragraph>
+            <Form layout="vertical">
+              <Form.Item
+                label={t("发送方式")}
+                htmlFor="template-command-provider"
+              >
+                <Select
+                  id="template-command-provider"
+                  value={commandProvider}
+                  options={providerOptions}
+                  onChange={setCommandProvider}
+                />
+              </Form.Item>
+            </Form>
+            <Tabs
+              items={templateCommands(
+                window.location.origin,
+                apiTemplate,
+                explicitProvider(commandProvider),
+              ).map(({ label, command }) => ({
+                key: label,
+                label,
+                children: (
+                  <Typography.Paragraph copyable={{ text: command }}>
+                    <pre className="admin-code-block">{command}</pre>
+                  </Typography.Paragraph>
+                ),
+              }))}
+            />
+          </>
+        )}
+      </Modal>
+      <Modal
         title={t("测试发送")}
         open={Boolean(testing)}
         onCancel={() => setTesting(null)}
@@ -452,15 +551,26 @@ export function EmailTemplatesPage() {
               if (locals) {
                 testSendMutation.mutate({
                   id: testing.id,
-                  payload: { to: values.to, locals },
+                  payload: {
+                    to: values.to,
+                    locals,
+                    provider: explicitProvider(values.provider),
+                  },
                 });
               }
             }}
           >
             <Form.Item
+              name="provider"
+              label={t("发送方式")}
+              initialValue="default"
+            >
+              <Select options={providerOptions} />
+            </Form.Item>
+            <Form.Item
               name="to"
               label={t("收件邮箱")}
-              rules={[{ required: true }]}
+              rules={[{ required: true, type: "email" }]}
             >
               <Input placeholder="admin@example.com" />
             </Form.Item>

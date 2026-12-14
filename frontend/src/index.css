@@ -5432,10 +5432,10 @@ select {
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
 	.vnc-page {
 		position: fixed;
-		inset: var(--remote-visible-top, 0px) 0 auto;
+		inset: var(--workspace-visible-top, 0px) 0 auto;
 		z-index: 900;
 		height: 100vh;
-		height: var(--remote-visible-height, 100dvh);
+		height: var(--workspace-visible-height, 100dvh);
 		overflow: hidden;
 		background: #080b10;
 	}
@@ -5677,7 +5677,7 @@ select {
 	will-change: transform;
 }
 
-.rdp-zoom-badge {
+.remote-zoom-badge {
 	position: absolute;
 	bottom: 12px;
 	left: 12px;
@@ -5694,7 +5694,7 @@ select {
 	backdrop-filter: blur(6px);
 }
 
-.rdp-zoom-badge button {
+.remote-zoom-badge button {
 	padding: 4px 10px;
 	font: inherit;
 	color: inherit;
@@ -5704,7 +5704,7 @@ select {
 	border-radius: 999px;
 }
 
-.rdp-zoom-badge button:hover {
+.remote-zoom-badge button:hover {
 	background: rgb(255 255 255 / 24%);
 }
 

@@ -1,11 +1,13 @@
 #![allow(clippy::missing_errors_doc)]
 
+use crate::models::resource_visibility::{with_system_jobs, Access, Resource};
 use chrono::offset::Local;
 use loco_rs::prelude::*;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
     Set,
 };
+use sea_orm::{QuerySelect, QueryTrait};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::process::Command;
@@ -136,10 +138,20 @@ pub async fn list(
     State(ctx): State<AppContext>,
     Query(params): Query<ScheduledTaskQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:scheduled_task:list").await?;
+    let actor = authorize(&ctx, &auth, "system:scheduled_task:list").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = scheduled_tasks::Entity::find().order_by_desc(scheduled_tasks::Column::Id);
+    let mut query = scheduled_tasks::Entity::find()
+        .filter(
+            with_system_jobs(
+                &ctx.db,
+                actor.id,
+                Access::Read(actor.id, Resource::ScheduledTasks),
+                scheduled_tasks::Column::CreatedBy,
+            )
+            .await?,
+        )
+        .order_by_desc(scheduled_tasks::Column::Id);
 
     if let Some(keyword) = params.keyword.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(
@@ -193,8 +205,14 @@ pub async fn get(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:scheduled_task:list").await?;
-    let task = find_task(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:scheduled_task:list").await?;
+    let task = find_task(
+        &ctx,
+        id,
+        actor.id,
+        Access::Read(actor.id, Resource::ScheduledTasks),
+    )
+    .await?;
     Ok(responses::ok(ScheduledTaskRecord::from(task)))
 }
 
@@ -253,7 +271,7 @@ pub async fn update(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:scheduled_task:update").await?;
     validate_task(&params)?;
-    let task = find_task(&ctx, id).await?;
+    let task = find_task(&ctx, id, actor.id, Access::Owner(actor.id)).await?;
 
     let mut active = task.into_active_model();
     active.name = Set(params.name);
@@ -285,7 +303,7 @@ pub async fn delete(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:scheduled_task:delete").await?;
-    let task = find_task(&ctx, id).await?;
+    let task = find_task(&ctx, id, actor.id, Access::Owner(actor.id)).await?;
     crate::services::recycle_bin::delete_row(
         &ctx.db,
         crate::services::recycle_bin::Deletion::new("scheduled_tasks", id, &task.name, &actor),
@@ -312,7 +330,7 @@ pub async fn run(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:scheduled_task:run").await?;
-    let task = find_task(&ctx, id).await?;
+    let task = find_task(&ctx, id, actor.id, Access::Owner(actor.id)).await?;
     let run = run_task(&ctx, &task, Some(actor.id), "manual").await?;
     Ok(responses::ok(TaskRunRecord::from(run)))
 }
@@ -323,6 +341,7 @@ pub async fn run(
 /// login; commands therefore inherit the same account, environment and
 /// working-directory permissions as the configured application service.
 pub async fn run_startup_tasks(ctx: &AppContext) {
+    super::commands::run_startup_templates(ctx).await;
     let tasks = match scheduled_tasks::Entity::find()
         .filter(scheduled_tasks::Column::TaskType.eq("startup_command"))
         .filter(scheduled_tasks::Column::Enabled.eq(true))
@@ -358,11 +377,12 @@ pub async fn list_runs(
     State(ctx): State<AppContext>,
     Query(params): Query<TaskRunQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:scheduled_task:list").await?;
+    let actor = authorize(&ctx, &auth, "system:scheduled_task:list").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query =
-        scheduled_task_runs::Entity::find().order_by_desc(scheduled_task_runs::Column::Id);
+    let mut query = visible_runs(&ctx, actor.id)
+        .await?
+        .order_by_desc(scheduled_task_runs::Column::Id);
 
     if let Some(task_id) = params.task_id {
         query = query.filter(scheduled_task_runs::Column::TaskId.eq(task_id));
@@ -562,8 +582,22 @@ fn truncate_command_output(value: &str) -> String {
     format!("{}\n… (output truncated)", &value[..end])
 }
 
-async fn find_task(ctx: &AppContext, id: i32) -> ApiResult<scheduled_tasks::Model> {
+async fn find_task(
+    ctx: &AppContext,
+    id: i32,
+    actor_id: i32,
+    access: Access,
+) -> ApiResult<scheduled_tasks::Model> {
     scheduled_tasks::Entity::find_by_id(id)
+        .filter(
+            with_system_jobs(
+                &ctx.db,
+                actor_id,
+                access,
+                scheduled_tasks::Column::CreatedBy,
+            )
+            .await?,
+        )
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("scheduled task not found"))
@@ -648,4 +682,24 @@ impl From<scheduled_task_runs::Model> for TaskRunRecord {
             updated_at: run.updated_at.to_rfc3339(),
         }
     }
+}
+
+pub(super) async fn visible_runs(
+    ctx: &AppContext,
+    actor_id: i32,
+) -> ApiResult<sea_orm::Select<scheduled_task_runs::Entity>> {
+    let tasks = scheduled_tasks::Entity::find()
+        .select_only()
+        .column(scheduled_tasks::Column::Id)
+        .filter(
+            with_system_jobs(
+                &ctx.db,
+                actor_id,
+                Access::Read(actor_id, Resource::ScheduledTasks),
+                scheduled_tasks::Column::CreatedBy,
+            )
+            .await?,
+        );
+    Ok(scheduled_task_runs::Entity::find()
+        .filter(scheduled_task_runs::Column::TaskId.in_subquery(tasks.into_query())))
 }

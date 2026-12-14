@@ -1,5 +1,6 @@
 #![allow(clippy::missing_errors_doc)]
 
+use crate::models::resource_visibility::{with_system_jobs, Access};
 use loco_rs::prelude::*;
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
@@ -185,10 +186,20 @@ pub async fn list(
     State(ctx): State<AppContext>,
     Query(params): Query<BackupQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:backup:list").await?;
+    let actor = authorize(&ctx, &auth, "system:backup:list").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = database_backups::Entity::find().order_by_desc(database_backups::Column::Id);
+    let mut query = database_backups::Entity::find()
+        .filter(
+            with_system_jobs(
+                &ctx.db,
+                actor.id,
+                Access::Owner(actor.id),
+                database_backups::Column::CreatedBy,
+            )
+            .await?,
+        )
+        .order_by_desc(database_backups::Column::Id);
 
     if let Some(status) = params.status.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(database_backups::Column::Status.eq(status));
@@ -232,8 +243,8 @@ pub async fn get(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:backup:list").await?;
-    let backup = find_backup(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:backup:list").await?;
+    let backup = find_backup(&ctx, id, actor.id).await?;
     Ok(responses::ok(BackupRecord::from(backup)))
 }
 
@@ -288,7 +299,7 @@ pub async fn deliver(
     body: axum::body::Bytes,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:backup:deliver").await?;
-    let mut backup = find_backup(&ctx, id).await?;
+    let mut backup = find_backup(&ctx, id, actor.id).await?;
     resolve_backup_database(&ctx, actor.id, backup.database_connection_id).await?;
     if !body.is_empty() {
         let params: DeliverBackupParams =
@@ -319,8 +330,8 @@ pub async fn list_restores(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:backup:list").await?;
-    find_backup(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:backup:list").await?;
+    find_backup(&ctx, id, actor.id).await?;
     let restores = database_restores::Entity::find()
         .filter(database_restores::Column::BackupId.eq(id))
         .order_by_desc(database_restores::Column::Id)
@@ -351,7 +362,7 @@ pub async fn restore(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:backup:restore").await?;
     crate::controllers::admin::require_reauth(&ctx, &session).await?;
-    let backup = find_backup(&ctx, id).await?;
+    let backup = find_backup(&ctx, id, actor.id).await?;
     let (database_url, _, _) =
         resolve_database(&ctx, actor.id, backup.database_connection_id, true).await?;
     // Keep the audit and safety backup consistent if a proxy/client disconnects.
@@ -394,7 +405,7 @@ pub async fn delete(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:backup:delete").await?;
     crate::controllers::admin::require_reauth(&ctx, &session).await?;
-    let backup = find_backup(&ctx, id).await?;
+    let backup = find_backup(&ctx, id, actor.id).await?;
     crate::services::recycle_bin::delete_row(
         &ctx.db,
         crate::services::recycle_bin::Deletion::new("backups", id, &backup.filename, &actor),
@@ -406,8 +417,21 @@ pub async fn delete(
     Ok(responses::empty())
 }
 
-async fn find_backup(ctx: &AppContext, id: i32) -> ApiResult<database_backups::Model> {
+async fn find_backup(
+    ctx: &AppContext,
+    id: i32,
+    actor_id: i32,
+) -> ApiResult<database_backups::Model> {
     database_backups::Entity::find_by_id(id)
+        .filter(
+            with_system_jobs(
+                &ctx.db,
+                actor_id,
+                Access::Owner(actor_id),
+                database_backups::Column::CreatedBy,
+            )
+            .await?,
+        )
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("backup not found"))
@@ -421,7 +445,7 @@ pub(crate) async fn resolve_backup_database(
     resolve_database(ctx, user_id, connection_id, false).await
 }
 
-async fn resolve_database(
+pub(super) async fn resolve_database(
     ctx: &AppContext,
     user_id: i32,
     connection_id: Option<i32>,
@@ -563,7 +587,7 @@ pub async fn archive_info(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:backup:restore").await?;
-    let backup = find_backup(&ctx, id).await?;
+    let backup = find_backup(&ctx, id, actor.id).await?;
     resolve_backup_database(&ctx, actor.id, backup.database_connection_id).await?;
     Ok(responses::ok(
         crate::models::database_backups::archive::inspect(&backup).await?,

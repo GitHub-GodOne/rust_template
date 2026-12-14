@@ -1,9 +1,6 @@
-import { ConfigProvider, Grid, Layout, theme } from "antd";
-import { type CSSProperties, useEffect, useState } from "react";
+import { ConfigProvider, Grid, Layout, Spin, theme } from "antd";
+import { type CSSProperties, Suspense, lazy, useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
-import { RdpPage } from "../pages/system/rdp/RdpPage";
-import { SshPage } from "../pages/system/ssh/SshPage";
-import { VncPage } from "../pages/system/vnc/VncPage";
 import { useAuthStore } from "../stores/auth";
 import { useRemoteAudioStore } from "../stores/remoteAudio";
 import { useUiStore } from "../stores/ui";
@@ -12,12 +9,37 @@ import { AdminTabs } from "./AdminTabs";
 import { HeaderBar } from "./HeaderBar";
 import { MenuCommandPalette } from "./MenuCommandPalette";
 import { Sidebar } from "./Sidebar";
+import { ShortcutProvider, useShortcut } from "./shortcuts/ShortcutProvider";
 import { useRealtimeEvents } from "./useRealtimeEvents";
 import "./content-fill.css";
 
+const RdpPage = lazy(() =>
+  import("../pages/system/rdp/RdpPage").then((m) => ({ default: m.RdpPage })),
+);
+const SshPage = lazy(() =>
+  import("../pages/system/ssh/SshPage").then((m) => ({ default: m.SshPage })),
+);
+const VncPage = lazy(() =>
+  import("../pages/system/vnc/VncPage").then((m) => ({ default: m.VncPage })),
+);
+
+const loading = (
+  <div className="route-loading">
+    <Spin />
+  </div>
+);
 const { Content } = Layout;
 
 export function AdminLayout() {
+  const user = useAuthStore((state) => state.user?.pid);
+  return (
+    <ShortcutProvider key={user} user={user}>
+      <AdminWorkspace />
+    </ShortcutProvider>
+  );
+}
+
+function AdminWorkspace() {
   useRealtimeEvents();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [menuSearchOpen, setMenuSearchOpen] = useState(false);
@@ -42,6 +64,12 @@ export function AdminLayout() {
   );
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
+  const toggleMenu = () => {
+    if (isMobile) setMobileMenuOpen((current) => !current);
+    else toggleSidebarCollapsed();
+  };
+  useShortcut("search", () => setMenuSearchOpen(true));
+  useShortcut("sidebar", toggleMenu);
   const effectiveContentZoom = contentZoom;
   const densityLevel = Math.round((effectiveContentZoom - 0.7) * 10);
   const densityFontSize = 11 + densityLevel;
@@ -58,6 +86,8 @@ export function AdminLayout() {
   const isSshPage = location.pathname === "/admin/system/ssh";
   const isVncPage = location.pathname === "/admin/system/vnc";
   const isRdpPage = location.pathname === "/admin/system/rdp";
+  const isChatPage =
+    location.pathname.replace(/\/$/, "") === "/admin/system/im";
   const isKeepAlivePage = isSshPage || isVncPage || isRdpPage;
   const {
     token: { borderRadiusLG },
@@ -80,7 +110,9 @@ export function AdminLayout() {
   }, [hasSshPermission, hasVncPermission, isSshPage, isVncPage]);
 
   return (
-    <Layout className={`admin-root${dockVisible ? " admin-dock-visible" : ""}`}>
+    <Layout
+      className={`admin-root${isChatPage ? " admin-chat-open" : ""}${dockVisible ? " admin-dock-visible" : ""}`}
+    >
       <Sidebar
         collapsed={collapsed}
         isMobile={isMobile}
@@ -91,13 +123,7 @@ export function AdminLayout() {
       <Layout className="admin-main-layout">
         <HeaderBar
           collapsed={isMobile ? true : collapsed}
-          onToggle={() => {
-            if (isMobile) {
-              setMobileMenuOpen(true);
-            } else {
-              toggleSidebarCollapsed();
-            }
-          }}
+          onToggle={toggleMenu}
           onOpenMenuSearch={() => setMenuSearchOpen(true)}
         />
         <AdminTabs />
@@ -117,21 +143,29 @@ export function AdminLayout() {
                   style={{ borderRadius: isMobile ? 0 : borderRadiusLG }}
                 >
                   <div hidden={isKeepAlivePage}>
-                    <Outlet />
+                    <Suspense fallback={loading}>
+                      <Outlet />
+                    </Suspense>
                   </div>
                   {sshPageMounted && hasSshPermission ? (
                     <div hidden={!isSshPage}>
-                      <SshPage visible={isSshPage} />
+                      <Suspense fallback={loading}>
+                        <SshPage visible={isSshPage} />
+                      </Suspense>
                     </div>
                   ) : null}
                   {vncPageMounted && hasVncPermission ? (
                     <div hidden={!isVncPage}>
-                      <VncPage visible={isVncPage} />
+                      <Suspense fallback={loading}>
+                        <VncPage visible={isVncPage} />
+                      </Suspense>
                     </div>
                   ) : null}
                   {rdpPageMounted && hasRdpPermission ? (
                     <div hidden={!isRdpPage}>
-                      <RdpPage visible={isRdpPage} />
+                      <Suspense fallback={loading}>
+                        <RdpPage visible={isRdpPage} />
+                      </Suspense>
                     </div>
                   ) : null}
                 </div>

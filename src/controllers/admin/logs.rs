@@ -87,11 +87,16 @@ pub async fn list(
     State(ctx): State<AppContext>,
     Query(params): Query<LogQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:log:list").await?;
+    let actor = authorize(&ctx, &auth, "system:log:list").await?;
 
     let page = params.page();
     let page_size = params.page_size();
-    let query = filtered_query(&params)?.order_by_desc(operation_logs::Column::Id);
+    let query = filtered_query(&params)?
+        .filter(
+            super::users_admin::attributed_scope(&ctx, &actor, operation_logs::Column::UserId)
+                .await?,
+        )
+        .order_by_desc(operation_logs::Column::Id);
 
     let total = query.clone().count(&ctx.db).await?;
     let items = query
@@ -187,8 +192,8 @@ pub async fn get(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:log:detail").await?;
-    let log = find_log(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:log:detail").await?;
+    let log = find_log(&ctx, &actor, id).await?;
     Ok(responses::ok(LogRecord::from(log)))
 }
 
@@ -206,16 +211,24 @@ pub async fn delete(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:log:delete").await?;
-    find_log(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:log:delete").await?;
+    find_log(&ctx, &actor, id).await?;
     operation_logs::Entity::delete_by_id(id)
         .exec(&ctx.db)
         .await?;
     Ok(responses::empty())
 }
 
-async fn find_log(ctx: &AppContext, id: i32) -> ApiResult<operation_logs::Model> {
+async fn find_log(
+    ctx: &AppContext,
+    actor: &crate::models::users::Model,
+    id: i32,
+) -> ApiResult<operation_logs::Model> {
     operation_logs::Entity::find_by_id(id)
+        .filter(
+            super::users_admin::attributed_scope(ctx, actor, operation_logs::Column::UserId)
+                .await?,
+        )
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("log not found"))
@@ -423,7 +436,9 @@ pub async fn export(
     Query(params): Query<LogQueryParams>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:log:export").await?;
-    let query = filtered_query(&params)?;
+    let query = filtered_query(&params)?.filter(
+        super::users_admin::attributed_scope(&ctx, &user, operation_logs::Column::UserId).await?,
+    );
     let total = query.clone().count(&ctx.db).await?;
     if total > MAX_EXPORT_ROWS {
         return Err(ApiError::bad_request(format!(

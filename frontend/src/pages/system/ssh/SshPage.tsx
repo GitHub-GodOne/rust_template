@@ -1822,7 +1822,7 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
                   variant="borderless"
                   className="ssh-target-select"
                   popupMatchSelectWidth={false}
-                  loading={targetsQuery.isLoading}
+                  loading={targetsQuery.isFetching}
                   value={activeSession.targetKey}
                   options={targetOptions}
                   onChange={(value) => {
@@ -2226,7 +2226,7 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
         {activeSession ? (
           <Space direction="vertical" size={12} className="admin-full-width">
             <Select
-              loading={targetsQuery.isLoading}
+              loading={targetsQuery.isFetching}
               value={activeSession.targetKey}
               className="admin-full-width"
               onChange={(value) => {
@@ -2337,7 +2337,7 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
       <SshCommandsDrawer
         open={commandsOpen}
         commands={quickCommands}
-        loading={quickCommandsQuery.isLoading}
+        loading={quickCommandsQuery.isFetching}
         saving={saveQuickCommandsMutation.isPending}
         canRun={activeConnected}
         draftCommand={commandText}

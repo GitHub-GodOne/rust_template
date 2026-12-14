@@ -167,6 +167,39 @@ async fn direct_chats_track_unread_messages_and_stay_private() {
             .json(&json!({ "content": "   " }))
             .await;
         assert_eq!(empty.status_code(), 400);
+        assert_eq!(direct["max_message_chars"], 5000);
+        let settings = get_json(
+            &request,
+            "/api/admin/settings?keyword=im.max_message_chars",
+            &admin,
+        )
+        .await;
+        let mut setting = settings["items"][0].clone();
+        let setting_path = format!("/api/admin/settings/{}", setting["id"]);
+        for (limit, status) in [("0", 400), ("100001", 400), ("1.5", 400), ("2", 200)] {
+            setting["value"] = json!(limit);
+            let reply = request
+                .put(&setting_path)
+                .add_header(admin.0.clone(), admin.1.clone())
+                .json(&setting)
+                .await;
+            assert_eq!(reply.status_code(), status, "{}", reply.text());
+        }
+        let detail = get_json(
+            &request,
+            &format!("/api/admin/im/conversations/{id}"),
+            &admin,
+        )
+        .await;
+        assert_eq!(detail["max_message_chars"], 2);
+        for (content, status) in [("🌱好", 200), ("🌱你好", 400)] {
+            let sent = request
+                .post(&format!("/api/admin/im/conversations/{id}/messages"))
+                .add_header(admin.0.clone(), admin.1.clone())
+                .json(&json!({"content":content}))
+                .await;
+            assert_eq!(sent.status_code(), status, "{}", sent.text());
+        }
     })
     .await;
 }

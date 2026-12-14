@@ -23,6 +23,8 @@ pub struct Model {
     pub timeout_seconds: Option<i32>,
     pub preview_path_template: Option<String>,
     pub enabled: bool,
+    #[serde(default)]
+    pub run_on_startup: bool,
     pub created_by: Option<i32>,
     pub updated_by: Option<i32>,
 }

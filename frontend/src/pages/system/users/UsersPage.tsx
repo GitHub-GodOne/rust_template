@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   BranchesOutlined,
   CloudDownloadOutlined,
@@ -26,6 +27,8 @@ import {
 import type { MenuProps } from "antd";
 import dayjs from "dayjs";
 import { Form } from "../../../components/Form";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
+import type { ExportFormat } from "../../../utils/tableExport/workbook";
 type CheckboxValueType = string | number | boolean;
 import type { ColumnsType } from "antd/es/table";
 import { useState } from "react";
@@ -63,7 +66,12 @@ const formatTime = (value?: string | null) =>
   value ? dayjs(value).format("YYYY-MM-DD HH:mm") : "-";
 
 export function UsersPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>();
@@ -87,9 +95,10 @@ export function UsersPage() {
   const showTenantSelect = effectiveDataScope === "all";
 
   const filters = { keyword: search || undefined, status: statusFilter };
-  const usersQuery = useQuery({
-    queryKey: ["admin-users", page, search, statusFilter],
-    queryFn: () => fetchUsers({ page, page_size: 10, ...filters }),
+  const usersQuery = useTableQuery(["admin-users"], fetchUsers, {
+    page,
+    page_size: pageSize,
+    ...filters,
   });
   const rolesQuery = useQuery({
     queryKey: ["admin-roles-all"],
@@ -174,7 +183,7 @@ export function UsersPage() {
     },
   });
   const exportMutation = useMutation({
-    mutationFn: () => exportUsers(filters),
+    mutationFn: (format: ExportFormat) => exportUsers(filters, format),
     onSuccess: (count) => message.success(t("已导出 {0} 条", count)),
   });
 
@@ -485,20 +494,25 @@ export function UsersPage() {
               icon: <CloudDownloadOutlined />,
               permission: "system:user:export",
               disabled: exportMutation.isPending,
-              onClick: () => exportMutation.mutate(),
+              onClick: () => exportMutation.mutate("xlsx"),
             },
           ]}
         />
       }
     >
       <DataTable<UserRecord>
+        exportPermission="system:user:export"
+        onExport={exportMutation.mutateAsync}
+        onExportAll={(format) => exportUsers({}, format)}
         columns={columns}
+        pageSource={usersQuery.pageSource}
         dataSource={usersQuery.data?.items ?? []}
-        loading={usersQuery.isLoading}
+        loading={usersQuery.isFetching}
         pagination={{
           current: page,
+          pageSize,
           total: usersQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
       <Modal

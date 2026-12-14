@@ -6,6 +6,15 @@ use serde::de::DeserializeOwned;
 use super::_entities::system_settings;
 
 pub const DEFAULT_UPLOAD_MAX_SIZE_MB: i64 = 20;
+pub const IM_LIMIT_KEY: &str = "im.max_message_chars";
+pub const IM_LIMIT_RANGE: std::ops::RangeInclusive<i64> = 1..=100_000;
+pub async fn im_limit(db: &DatabaseConnection) -> Result<usize, DbErr> {
+    let value = number_i64(db, IM_LIMIT_KEY, 5000).await?;
+    Ok(usize::try_from(value)
+        .ok()
+        .filter(|_| IM_LIMIT_RANGE.contains(&value))
+        .unwrap_or(5000))
+}
 const BYTES_PER_MIB: i64 = 1024 * 1024;
 
 pub async fn string_value(

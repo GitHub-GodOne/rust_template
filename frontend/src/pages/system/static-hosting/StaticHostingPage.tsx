@@ -116,6 +116,8 @@ const defaultSiteValues: SiteFormValues = {
   key: "",
   name: "",
   url_path: "/site",
+  local_port: null,
+  local_url_path: "/",
   local_root: "storage/static-hosting/site",
   index_file: "index.html",
   spa_fallback: false,
@@ -129,6 +131,8 @@ const defaultSiteValues: SiteFormValues = {
 function siteFormValues(site: StaticSiteRecord): SiteFormValues {
   return {
     ...site,
+    local_port: site.local_port ?? null,
+    local_url_path: site.local_url_path ?? "/",
     listing_overrides_index: site.listing_overrides_index ?? false,
     // Passwords are never returned; an empty field keeps the saved one.
     access_rules: (site.access_rules ?? []).map((rule) => ({
@@ -422,6 +426,7 @@ export function StaticHostingPage() {
     total: 0,
   });
   const [siteForm] = Form.useForm<SiteFormValues>();
+  const localPort = Form.useWatch("local_port", siteForm);
   const [folderForm] = Form.useForm<FolderFormValues>();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const directoryInputRef = useRef<HTMLInputElement>(null);
@@ -455,6 +460,9 @@ export function StaticHostingPage() {
   }, [selectedSiteKey, sites]);
 
   const selectedSite = sites.find((site) => site.key === selectedSiteKey);
+  const localUrl = selectedSite?.local_port
+    ? `http://127.0.0.1:${selectedSite.local_port}${(selectedSite.local_url_path ?? "/").replace(/\/$/, "")}/`
+    : undefined;
   const browserQuery = useQuery({
     queryKey: ["admin-static-browser", selectedSiteKey, currentPath],
     enabled: Boolean(selectedSiteKey),
@@ -1021,9 +1029,11 @@ export function StaticHostingPage() {
           <DataTable<StaticFileRecord>
             rowKey="path"
             columns={columns}
-            dataSource={pagedRows}
-            loading={browserQuery.isLoading}
-            pagination={false}
+            dataSource={rows}
+            allRecords={keyword.trim() ? allRows : undefined}
+            loading={browserQuery.isFetching}
+            pagination={{ current: tablePage, pageSize: tablePageSize, hideOnSinglePage: true,
+              onChange: (next, size) => {setTablePageSize(size); setTablePage(size === tablePageSize ? next : 1);} }}
             tableLayout="fixed"
             scroll={{ x: STATIC_TABLE_MIN_WIDTH }}
             onRow={(record) => ({
@@ -1210,6 +1220,23 @@ export function StaticHostingPage() {
                       {t("{0} 秒", selectedSite.cache_seconds)}
                     </span>
                   </SiteFact>
+                  {localUrl && (
+                    <div className="sh-local-address">
+                      <span className="sh-fact-label">{t("服务器本机地址")}</span>
+                      <Typography.Text
+                        className="sh-mono"
+                        copyable={{ text: localUrl }}
+                      >
+                        {selectedSite.enabled && !selectedSite.local_listener_error &&
+                        ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname) ? (
+                          <a href={localUrl} target="_blank" rel="noreferrer">{localUrl}</a>
+                        ) : localUrl}
+                      </Typography.Text>
+                      {selectedSite.local_listener_error && (
+                        <Typography.Text type="danger">{selectedSite.local_listener_error}</Typography.Text>
+                      )}
+                    </div>
+                  )}
                 </div>
               </section>
 
@@ -1381,7 +1408,7 @@ export function StaticHostingPage() {
                       </span>
                     ) : null}
                   </span>
-                  {rows.length > tablePageSize ? (
+                  {effectiveViewMode !== "table" && rows.length > tablePageSize ? (
                     <StandardTablePagination
                       current={tablePage}
                       pageSize={tablePageSize}
@@ -1453,7 +1480,11 @@ export function StaticHostingPage() {
           layout="vertical"
           requiredMark={false}
           initialValues={defaultSiteValues}
-          onFinish={(values) => saveSiteMutation.mutate(values)}
+          onFinish={(values) => saveSiteMutation.mutate({
+            ...values,
+            local_port: values.local_port ?? null,
+            local_url_path: values.local_url_path?.trim() || "/",
+          })}
         >
           <div className="sh-form-grid">
             <Form.Item
@@ -1489,6 +1520,23 @@ export function StaticHostingPage() {
               placeholder="/docs"
             />
           </Form.Item>
+          <div className="sh-form-grid">
+            <Form.Item
+              name="local_port"
+              label={t("本机监听端口")}
+              extra={t("仅在服务器本机监听，留空可关闭。")}
+              rules={[{ type: "integer", min: 1, max: 65535, message: t("请输入 1 到 65535 之间的整数") }]}
+            >
+              <InputNumber min={1} max={65535} className="full-width" placeholder="8088" />
+            </Form.Item>
+            <Form.Item
+              name="local_url_path"
+              label={t("本机 URL 路径")}
+              rules={[{ pattern: /^\/(?!\/)[^?#\\]*$/, message: t("请输入以 / 开头的路径") }]}
+            >
+              <Input disabled={!localPort} placeholder="/" />
+            </Form.Item>
+          </div>
           <Form.Item
             name="local_root"
             label={t("服务器目录")}

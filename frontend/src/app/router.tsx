@@ -1,61 +1,231 @@
 import { Button, Result, Spin } from "antd";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { current } from "../api/auth";
 import { getSetupStatus } from "../api/setup";
-import { t } from "../i18n";
+import { applyAccountLocale, t } from "../i18n";
 import { AdminLayout } from "../layouts/AdminLayout";
 import { LoginPage } from "../pages/auth/LoginPage";
 import { HomePage } from "../pages/home/HomePage";
-import { ProfilePage } from "../pages/profile/ProfilePage";
-import { PublicRemoteAudioPage } from "../pages/public-audio/PublicRemoteAudioPage";
-import { PublicMusicRadio } from "../pages/public-audio/PublicMusicRadio";
-import { SetupPage } from "../pages/setup/SetupPage";
-import { AiImagesPage } from "../pages/system/ai-images/AiImagesPage";
-import { ApiKeysPage } from "../pages/system/api-keys/ApiKeysPage";
-import { BackupsPage } from "../pages/system/backups/BackupsPage";
-import { CertificatesPage } from "../pages/system/certificates/CertificatesPage";
-import { ChatMessagesPage } from "../pages/system/chat-messages/ChatMessagesPage";
-import { CommandsPage } from "../pages/system/commands/CommandsPage";
-import { ArticleEditorPage } from "../pages/system/content/ArticleEditorPage";
-import { ContentPage } from "../pages/system/content/ContentPage";
-import { DatabasePage } from "../pages/system/database/DatabasePage";
-import { DdnsPage } from "../pages/system/ddns/DdnsPage";
-import { DepartmentsPage } from "../pages/system/departments/DepartmentsPage";
-import { DockSettingsPage } from "../pages/system/dock/DockSettingsPage";
-import { DocsPage } from "../pages/system/docs/DocsPage";
-import { EmailTemplatesPage } from "../pages/system/email-templates/EmailTemplatesPage";
-import { FilesPage } from "../pages/system/files/FilesPage";
-import { HttpClientPage } from "../pages/system/http-client/HttpClientPage";
-import { ImPage } from "../pages/system/im/ImPage";
-import { LogsPage } from "../pages/system/logs/LogsPage";
-import { MenusPage } from "../pages/system/menus/MenusPage";
-import { MonitoringPage } from "../pages/system/monitoring/MonitoringPage";
-import { NotificationsPage } from "../pages/system/notifications/NotificationsPage";
-import { PaymentsPage } from "../pages/system/payments/PaymentsPage";
-import { PermissionsPage } from "../pages/system/permissions/PermissionsPage";
-import { ProjectCliPage } from "../pages/system/project-cli/ProjectCliPage";
-import { RatholePage } from "../pages/system/rathole/RatholePage";
-import { RecycleBinPage } from "../pages/system/recycle-bin/RecycleBinPage";
-import { RemoteAudioPage } from "../pages/system/remote-audio/RemoteAudioPage";
-import { RolesPage } from "../pages/system/roles/RolesPage";
-import { ScheduledTasksPage } from "../pages/system/scheduled-tasks/ScheduledTasksPage";
-import { SessionsPage } from "../pages/system/sessions/SessionsPage";
-import { SettingsPage } from "../pages/system/settings/SettingsPage";
-import { StartupCommandsPage } from "../pages/system/startup-commands/StartupCommandsPage";
-import { StaticHostingPage } from "../pages/system/static-hosting/StaticHostingPage";
-import { StorageProfilesPage } from "../pages/system/storage/StorageProfilesPage";
-import { TenantsPage } from "../pages/system/tenants/TenantsPage";
-import { UploadTasksPage } from "../pages/system/upload-tasks/UploadTasksPage";
-import { UploadsPage } from "../pages/system/uploads/UploadsPage";
-import { UsersPage } from "../pages/system/users/UsersPage";
-import { WorkOrdersPage } from "../pages/system/work-orders/WorkOrdersPage";
-import { reportError } from "../utils/diagnostics";
+import { settingsAccess } from "../pages/system/settings/settingsAccess";
 import { useAuthStore } from "../stores/auth";
+import { reportError } from "../utils/diagnostics";
+
+const ProfilePage = lazy(() =>
+  import("../pages/profile/ProfilePage").then((m) => ({
+    default: m.ProfilePage,
+  })),
+);
+const PublicMusicRadio = lazy(() =>
+  import("../pages/public-audio/PublicMusicRadio").then((m) => ({
+    default: m.PublicMusicRadio,
+  })),
+);
+const PublicRemoteAudioPage = lazy(() =>
+  import("../pages/public-audio/PublicRemoteAudioPage").then((m) => ({
+    default: m.PublicRemoteAudioPage,
+  })),
+);
+const SetupPage = lazy(() =>
+  import("../pages/setup/SetupPage").then((m) => ({ default: m.SetupPage })),
+);
+const AiImagesPage = lazy(() =>
+  import("../pages/system/ai-images/AiImagesPage").then((m) => ({
+    default: m.AiImagesPage,
+  })),
+);
+const ApiKeysPage = lazy(() =>
+  import("../pages/system/api-keys/ApiKeysPage").then((m) => ({
+    default: m.ApiKeysPage,
+  })),
+);
+const BackupsPage = lazy(() =>
+  import("../pages/system/backups/BackupsPage").then((m) => ({
+    default: m.BackupsPage,
+  })),
+);
+const CertificatesPage = lazy(() =>
+  import("../pages/system/certificates/CertificatesPage").then((m) => ({
+    default: m.CertificatesPage,
+  })),
+);
+const ChatMessagesPage = lazy(() =>
+  import("../pages/system/chat-messages/ChatMessagesPage").then((m) => ({
+    default: m.ChatMessagesPage,
+  })),
+);
+const CommandsPage = lazy(() =>
+  import("../pages/system/commands/CommandsPage").then((m) => ({
+    default: m.CommandsPage,
+  })),
+);
+const ArticleEditorPage = lazy(() =>
+  import("../pages/system/content/ArticleEditorPage").then((m) => ({
+    default: m.ArticleEditorPage,
+  })),
+);
+const ContentPage = lazy(() =>
+  import("../pages/system/content/ContentPage").then((m) => ({
+    default: m.ContentPage,
+  })),
+);
+const DatabasePage = lazy(() =>
+  import("../pages/system/database/DatabasePage").then((m) => ({
+    default: m.DatabasePage,
+  })),
+);
+const DdnsPage = lazy(() =>
+  import("../pages/system/ddns/DdnsPage").then((m) => ({
+    default: m.DdnsPage,
+  })),
+);
+const DepartmentsPage = lazy(() =>
+  import("../pages/system/departments/DepartmentsPage").then((m) => ({
+    default: m.DepartmentsPage,
+  })),
+);
+const DockSettingsPage = lazy(() =>
+  import("../pages/system/dock/DockSettingsPage").then((m) => ({
+    default: m.DockSettingsPage,
+  })),
+);
+const DocsPage = lazy(() =>
+  import("../pages/system/docs/DocsPage").then((m) => ({
+    default: m.DocsPage,
+  })),
+);
+const EmailTemplatesPage = lazy(() =>
+  import("../pages/system/email-templates/EmailTemplatesPage").then((m) => ({
+    default: m.EmailTemplatesPage,
+  })),
+);
+const FilesPage = lazy(() =>
+  import("../pages/system/files/FilesPage").then((m) => ({
+    default: m.FilesPage,
+  })),
+);
+const HttpClientPage = lazy(() =>
+  import("../pages/system/http-client/HttpClientPage").then((m) => ({
+    default: m.HttpClientPage,
+  })),
+);
+const ImPage = lazy(() =>
+  import("../pages/system/im/ImPage").then((m) => ({ default: m.ImPage })),
+);
+const LogsPage = lazy(() =>
+  import("../pages/system/logs/LogsPage").then((m) => ({
+    default: m.LogsPage,
+  })),
+);
+const MenusPage = lazy(() =>
+  import("../pages/system/menus/MenusPage").then((m) => ({
+    default: m.MenusPage,
+  })),
+);
+const MonitoringPage = lazy(() =>
+  import("../pages/system/monitoring/MonitoringPage").then((m) => ({
+    default: m.MonitoringPage,
+  })),
+);
+const NotificationsPage = lazy(() =>
+  import("../pages/system/notifications/NotificationsPage").then((m) => ({
+    default: m.NotificationsPage,
+  })),
+);
+const PaymentsPage = lazy(() =>
+  import("../pages/system/payments/PaymentsPage").then((m) => ({
+    default: m.PaymentsPage,
+  })),
+);
+const PermissionsPage = lazy(() =>
+  import("../pages/system/permissions/PermissionsPage").then((m) => ({
+    default: m.PermissionsPage,
+  })),
+);
+const ProjectCliPage = lazy(() =>
+  import("../pages/system/project-cli/ProjectCliPage").then((m) => ({
+    default: m.ProjectCliPage,
+  })),
+);
+const RatholePage = lazy(() =>
+  import("../pages/system/rathole/RatholePage").then((m) => ({
+    default: m.RatholePage,
+  })),
+);
+const RecycleBinPage = lazy(() =>
+  import("../pages/system/recycle-bin/RecycleBinPage").then((m) => ({
+    default: m.RecycleBinPage,
+  })),
+);
+const RemoteAudioPage = lazy(() =>
+  import("../pages/system/remote-audio/RemoteAudioPage").then((m) => ({
+    default: m.RemoteAudioPage,
+  })),
+);
+const RolesPage = lazy(() =>
+  import("../pages/system/roles/RolesPage").then((m) => ({
+    default: m.RolesPage,
+  })),
+);
+const ScheduledTasksPage = lazy(() =>
+  import("../pages/system/scheduled-tasks/ScheduledTasksPage").then((m) => ({
+    default: m.ScheduledTasksPage,
+  })),
+);
+const SessionsPage = lazy(() =>
+  import("../pages/system/sessions/SessionsPage").then((m) => ({
+    default: m.SessionsPage,
+  })),
+);
+const SettingsPage = lazy(() =>
+  import("../pages/system/settings/SettingsPage").then((m) => ({
+    default: m.SettingsPage,
+  })),
+);
+const StartupCommandsPage = lazy(() =>
+  import("../pages/system/startup-commands/StartupCommandsPage").then((m) => ({
+    default: m.StartupCommandsPage,
+  })),
+);
+const StaticHostingPage = lazy(() =>
+  import("../pages/system/static-hosting/StaticHostingPage").then((m) => ({
+    default: m.StaticHostingPage,
+  })),
+);
+const StorageProfilesPage = lazy(() =>
+  import("../pages/system/storage/StorageProfilesPage").then((m) => ({
+    default: m.StorageProfilesPage,
+  })),
+);
+const TenantsPage = lazy(() =>
+  import("../pages/system/tenants/TenantsPage").then((m) => ({
+    default: m.TenantsPage,
+  })),
+);
+const UploadTasksPage = lazy(() =>
+  import("../pages/system/upload-tasks/UploadTasksPage").then((m) => ({
+    default: m.UploadTasksPage,
+  })),
+);
+const UploadsPage = lazy(() =>
+  import("../pages/system/uploads/UploadsPage").then((m) => ({
+    default: m.UploadsPage,
+  })),
+);
+const UsersPage = lazy(() =>
+  import("../pages/system/users/UsersPage").then((m) => ({
+    default: m.UsersPage,
+  })),
+);
+const WorkOrdersPage = lazy(() =>
+  import("../pages/system/work-orders/WorkOrdersPage").then((m) => ({
+    default: m.WorkOrdersPage,
+  })),
+);
 
 function SetupBoundary({ children }: { children: ReactNode }) {
-  const location = useLocation();
+  const setup = useLocation().pathname === "/setup";
   const [configured, setConfigured] = useState<boolean>();
 
   useEffect(() => {
@@ -68,13 +238,13 @@ function SetupBoundary({ children }: { children: ReactNode }) {
       })
       .catch(() => {
         if (mounted) {
-          setConfigured(location.pathname !== "/setup");
+          setConfigured(!setup);
         }
       });
     return () => {
       mounted = false;
     };
-  }, [location.pathname]);
+  }, [setup]);
 
   if (configured === undefined) {
     return (
@@ -83,13 +253,23 @@ function SetupBoundary({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  if (!configured && location.pathname !== "/setup") {
+  if (!configured && !setup) {
     return <Navigate replace to="/setup" />;
   }
-  if (configured && location.pathname === "/setup") {
+  if (configured && setup) {
     return <Navigate replace to="/login" />;
   }
-  return children;
+  return (
+    <Suspense
+      fallback={
+        <div className="route-loading">
+          <Spin />
+        </div>
+      }
+    >
+      {children}
+    </Suspense>
+  );
 }
 
 function RequireAuth({ children }: { children: ReactNode }) {
@@ -131,6 +311,7 @@ function RequireAuth({ children }: { children: ReactNode }) {
           dataScopes: session.data_scopes,
           effectiveDataScope: session.effective_data_scope,
         });
+        applyAccountLocale(session.pid, session.locale);
       })
       .catch((error: unknown) => {
         if (mounted) {
@@ -187,13 +368,17 @@ function RequirePermission({
   permission,
   children,
 }: {
-  permission: string;
+  permission: string | string[];
   children: ReactNode;
 }) {
   const hasPermission = useAuthStore((state) => state.hasPermission);
   const location = useLocation();
 
-  if (!hasPermission(permission)) {
+  if (
+    !(Array.isArray(permission)
+      ? permission.some(hasPermission)
+      : hasPermission(permission))
+  ) {
     // Redirecting from the fallback page itself would loop forever.
     if (location.pathname === PERMISSION_FALLBACK_PATH) {
       return (
@@ -350,7 +535,9 @@ export function AppRouter() {
           <Route
             path="system/settings"
             element={
-              <RequirePermission permission="system:setting:list">
+              <RequirePermission
+                permission={Object.values(settingsAccess).flat()}
+              >
                 <SettingsPage />
               </RequirePermission>
             }

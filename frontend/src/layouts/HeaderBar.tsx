@@ -39,6 +39,7 @@ import { useUiStore } from "../stores/ui";
 import { NotificationBell } from "./NotificationBell";
 import { RemoteAudioIndicator } from "./RemoteAudioIndicator";
 import { ThemeSwitch } from "./ThemeSwitch";
+import { useOpenShortcutSettings, useShortcut } from "./shortcuts/ShortcutProvider";
 import { findMenuTrail, menuLabel } from "./menuTrail";
 
 const { Header } = Layout;
@@ -62,6 +63,10 @@ export function HeaderBar({
   const zoomIn = useUiStore((state) => state.zoomIn);
   const zoomOut = useUiStore((state) => state.zoomOut);
   const resetZoom = useUiStore((state) => state.resetZoom);
+  const openShortcuts = useOpenShortcutSettings();
+  useShortcut("zoomIn", zoomIn, contentZoom < 1);
+  useShortcut("zoomOut", zoomOut, contentZoom > 0.7);
+  useShortcut("zoomReset", resetZoom);
   const [switchingDepartment, setSwitchingDepartment] = useState(false);
   const navigate = useNavigate();
 
@@ -98,6 +103,12 @@ export function HeaderBar({
   };
 
   const menuItems: MenuProps["items"] = [
+    {
+      key: "keyboard-shortcuts",
+      label: t("快捷键设置"),
+      icon: <SettingOutlined />,
+      onClick: openShortcuts,
+    },
     {
       key: "profile",
       icon: <UserOutlined />,
@@ -198,7 +209,7 @@ export function HeaderBar({
         <RemoteAudioIndicator />
         <NotificationBell />
         <ThemeSwitch />
-        <LanguageSwitch />
+        <LanguageSwitch accountId={user?.pid} />
         <Dropdown
           menu={{ items: menuItems }}
           placement="bottomRight"

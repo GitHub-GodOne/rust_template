@@ -52,8 +52,8 @@ jobs:
         run: |
           npm --prefix frontend ci
           npm --prefix frontend run build
-          npm --prefix blog/front ci
-          npm --prefix blog/front run build
+          npm --prefix frontend/journal ci
+          npm --prefix frontend/journal run build
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
       - name: Run cargo clippy
@@ -107,8 +107,8 @@ jobs:
         run: |
           npm --prefix frontend ci
           npm --prefix frontend run build
-          npm --prefix blog/front ci
-          npm --prefix blog/front run build
+          npm --prefix frontend/journal ci
+          npm --prefix frontend/journal run build
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
       - name: Run cargo test

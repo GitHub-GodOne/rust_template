@@ -971,11 +971,11 @@
 	}
 }
 
-:root[data-theme="dark"] .rdp-zoom-badge button {
+:root[data-theme="dark"] .remote-zoom-badge button {
 	background: #1a1a1a;
 }
 
-:root[data-theme="dark"] .rdp-zoom-badge button:hover {
+:root[data-theme="dark"] .remote-zoom-badge button:hover {
 	background: #1a1a1a;
 }
 

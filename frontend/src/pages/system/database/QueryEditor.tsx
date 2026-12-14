@@ -46,11 +46,11 @@ import {
 } from "../../../api/admin/dbManager";
 import { t } from "../../../i18n";
 import { reportError, showValidationHint } from "../../../utils/diagnostics";
+import { downloadTable } from "../../../utils/tableExport/downloadTable";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { ResultGrid } from "./ResultGrid";
 import { SqlEditor, type SqlEditorHandle } from "./SqlEditor";
 import {
-  downloadResultCsv,
   downloadResultJson,
   explainPrefix,
   formatDuration,
@@ -269,16 +269,31 @@ export function QueryEditor({
                   <Dropdown
                     menu={{
                       items: [
-                        {
-                          key: "csv",
-                          label: "CSV",
-                          onClick: () =>
-                            downloadResultCsv(
-                              statement.columns.map((column) => column.name),
-                              statement.rows,
-                              `result-${resultNumbers.get(index) ?? index + 1}`,
-                            ),
-                        },
+                        ...(["xlsx", "csv"] as const).map((format) => ({
+                          key: format,
+                          label: format === "xlsx" ? "Excel (.xlsx)" : "CSV",
+                          onClick: async () => {
+                            const done = message.loading(t("正在导出…"), 0);
+                            try {
+                              await downloadTable(
+                                {
+                                  rows: [
+                                    statement.columns.map(
+                                      (column) => column.name,
+                                    ),
+                                    ...statement.rows,
+                                  ],
+                                },
+                                format,
+                                `result-${resultNumbers.get(index) ?? index + 1}`,
+                              );
+                            } catch (error) {
+                              reportError(t("导出失败"), error);
+                            } finally {
+                              done();
+                            }
+                          },
+                        })),
                         {
                           key: "json",
                           label: "JSON",

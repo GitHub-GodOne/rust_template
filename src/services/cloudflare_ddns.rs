@@ -15,12 +15,12 @@ use std::{
 };
 
 use chrono::{DateTime, Local};
-use sea_orm::DatabaseConnection;
+use sea_orm::{DatabaseConnection, TransactionTrait};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     errors::{ApiError, ApiResult},
-    models::{admin_logs, system_settings},
+    models::admin_logs,
     services::http_client::{build_http_client_with_overrides, HttpClientRuntimeOverrides},
 };
 
@@ -239,37 +239,48 @@ pub async fn status(db: &DatabaseConnection) -> ApiResult<DdnsStatus> {
 }
 
 pub async fn load_settings(db: &DatabaseConnection) -> ApiResult<DdnsSettings> {
-    let text =
-        |key: &'static str, default: &'static str| system_settings::string_value(db, key, default);
-    let enabled = text(KEY_ENABLED, "false").await? == "true";
-    let proxied = text(KEY_PROXIED, "false").await? == "true";
-    let source = Ipv6Source::parse(&text(KEY_SOURCE, "auto").await?).unwrap_or(Ipv6Source::Auto);
-    let ttl = system_settings::number_i64(db, KEY_TTL, 1).await?;
-    let interval = system_settings::number_i64(db, KEY_INTERVAL, DEFAULT_INTERVAL_SECONDS).await?;
+    use crate::models::_entities::system_settings;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    // Read the endpoint, authentication mode and secret from one database snapshot.
+    let rows = system_settings::Entity::find()
+        .filter(system_settings::Column::Key.is_in(SETTING_DEFS.iter().map(|def| def.key)))
+        .all(db)
+        .await?;
+    let values: HashMap<_, _> = rows.into_iter().map(|row| (row.key, row.value)).collect();
+    let text = |key: &str, default: &'static str| {
+        values
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default)
+    };
+    let enabled = text(KEY_ENABLED, "false") == "true";
+    let proxied = text(KEY_PROXIED, "false") == "true";
+    let source = Ipv6Source::parse(text(KEY_SOURCE, "auto")).unwrap_or(Ipv6Source::Auto);
+    let ttl = text(KEY_TTL, "").parse().unwrap_or(1);
+    let interval: i64 = text(KEY_INTERVAL, "")
+        .parse()
+        .unwrap_or(DEFAULT_INTERVAL_SECONDS);
 
     Ok(DdnsSettings {
         enabled,
         api_base: text(KEY_API_BASE, DEFAULT_API_BASE)
-            .await?
             .trim()
             .trim_end_matches('/')
             .to_string(),
-        api_token: text(KEY_API_TOKEN, "").await?.trim().to_string(),
-        auth_mode: text(KEY_AUTH_MODE, "api_token").await?.trim().to_string(),
-        api_email: text(KEY_API_EMAIL, "").await?.trim().to_string(),
-        zone_id: non_empty(&text(KEY_ZONE_ID, "").await?),
-        record_names: parse_record_names(&text(KEY_RECORD_NAMES, "").await?),
+        api_token: text(KEY_API_TOKEN, "").trim().to_string(),
+        auth_mode: text(KEY_AUTH_MODE, "api_token").trim().to_string(),
+        api_email: text(KEY_API_EMAIL, "").trim().to_string(),
+        zone_id: non_empty(text(KEY_ZONE_ID, "")),
+        record_names: parse_record_names(text(KEY_RECORD_NAMES, "")),
         proxied,
         ttl: normalize_ttl(ttl),
         interval_seconds: u64::try_from(interval.clamp(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS))
             .unwrap_or(300),
         source,
-        interface_name: non_empty(&text(KEY_INTERFACE, "").await?),
-        lookup_url: text(KEY_LOOKUP_URL, DEFAULT_LOOKUP_URL)
-            .await?
-            .trim()
-            .to_string(),
-        manual_ipv6: non_empty(&text(KEY_MANUAL_IPV6, "").await?),
+        interface_name: non_empty(text(KEY_INTERFACE, "")),
+        lookup_url: text(KEY_LOOKUP_URL, DEFAULT_LOOKUP_URL).trim().to_string(),
+        manual_ipv6: non_empty(text(KEY_MANUAL_IPV6, "")),
     })
 }
 
@@ -504,14 +515,16 @@ pub async fn save_config(
             .map_err(ApiError::bad_request)?;
     }
 
+    let tx = db.begin().await?;
     for (key, value) in values {
-        upsert_setting(db, user_id, key, value).await?;
+        upsert_setting(&tx, user_id, key, value).await?;
     }
+    tx.commit().await?;
     load_config(db).await
 }
 
 async fn upsert_setting(
-    db: &DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
     user_id: i32,
     key: &str,
     value: String,

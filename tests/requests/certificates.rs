@@ -246,7 +246,7 @@ async fn certificates_and_domain_mappings_drive_dns_and_tunnel() {
         for (payload, message) in [
             (json!({ "domain": "not a domain", "mode": "direct", "upstream_port": 3000 }), "不是有效的域名"),
             (json!({ "domain": "a.example.test", "mode": "magic", "upstream_port": 3000 }), "映射方式"),
-            (json!({ "domain": "a.example.test", "mode": "direct", "upstream_port": 0 }), "本地服务端口"),
+            (json!({ "domain": "a.example.test", "mode": "direct", "upstream_port": 0 }), "上游服务端口"),
             (json!({ "domain": "a.example.test", "mode": "direct", "upstream_port": 3000, "public_port": ctx.config.server.port }), "后台服务端口冲突"),
             (json!({ "domain": "a.example.test", "mode": "direct", "upstream_port": 3000, "ipv4_mode": "manual", "ipv4_address": "nope" }), "IPv4"),
         ] {

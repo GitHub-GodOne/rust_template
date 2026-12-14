@@ -1,3 +1,4 @@
+import { ArrowDownOutlined, ArrowUpOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Card, Empty, Modal, Select, Spin } from "antd";
 import { useState } from "react";
@@ -6,6 +7,7 @@ import { fetchPreference, savePreference } from "../../api/preferences";
 import { defaultAdminMenus, mergeMenuItems } from "../../app/menu";
 import { collectMenuDestinations } from "../../app/menuDestinations";
 import { t } from "../../i18n";
+import { moveListItem } from "../../layouts/dock/dockConfig";
 import { renderMenuIcon } from "../../layouts/icons";
 import { useAuthStore } from "../../stores/auth";
 import { quickEntryPaths } from "./homeOverview";
@@ -26,6 +28,8 @@ export function HomeTransactions({ pid }: { pid: string }) {
     queryFn: () => fetchPreference<Favorites>(preference),
   });
   const [draft, setDraft] = useState<string[]>();
+  const [dragged, setDragged] = useState<string>();
+  const [over, setOver] = useState<string>();
   const entries = collectMenuDestinations(
     menus.length ? mergeMenuItems(menus, defaultAdminMenus) : defaultAdminMenus,
     permits,
@@ -48,6 +52,23 @@ export function HomeTransactions({ pid }: { pid: string }) {
       setDraft(undefined);
     },
   });
+  const order =
+    write.isPending && write.variables ? write.variables.menus : keys;
+  const displayed = order.flatMap((k) => byKey.get(k) ?? []);
+  function finishDrag() {
+    setDragged(undefined);
+    setOver(undefined);
+  }
+  function move(from: string, to: string) {
+    if (write.isPending || from === to) return;
+    const shown = visible.map((entry) => entry.menuKey);
+    const sorted = moveListItem(shown, shown.indexOf(from), shown.indexOf(to));
+    if (sorted === shown) return;
+    let index = 0;
+    write.mutate({
+      menus: keys.map((key) => (byKey.has(key) ? sorted[index++] : key)),
+    });
+  }
   return (
     <Card
       className="admin-card home-card"
@@ -55,7 +76,7 @@ export function HomeTransactions({ pid }: { pid: string }) {
       extra={
         <Button
           size="small"
-          disabled={!query.data}
+          disabled={!query.data || write.isPending}
           onClick={() => setDraft(visible.map((e) => e.menuKey))}
         >
           {t("设置常用交易")}
@@ -68,10 +89,33 @@ export function HomeTransactions({ pid }: { pid: string }) {
         <Button onClick={() => query.refetch()}>{t("重试")}</Button>
       ) : visible.length ? (
         <div className="home-transactions">
-          {visible.map((e) => (
+          {displayed.map((e) => (
             <button
               type="button"
-              className="home-shortcut"
+              className={
+                over === e.menuKey && over !== dragged
+                  ? "home-shortcut is-drop-target"
+                  : "home-shortcut"
+              }
+              draggable={!write.isPending}
+              onDragStart={(event) => {
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", e.menuKey);
+                setDragged(e.menuKey);
+              }}
+              onDragOver={(event) => {
+                if (!dragged) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+                setOver(e.menuKey);
+              }}
+              onDrop={(event) => {
+                if (!dragged) return;
+                event.preventDefault();
+                move(dragged, e.menuKey);
+                finishDrag();
+              }}
+              onDragEnd={finishDrag}
               key={e.key}
               title={e.label}
               onClick={() => navigate(e.path)}
@@ -113,6 +157,29 @@ export function HomeTransactions({ pid }: { pid: string }) {
           placeholder={t("输入交易码或菜单名称")}
           options={entries.map((e) => ({ value: e.menuKey, label: e.label }))}
         />
+        <ol className="home-favorites-order">
+          {draft?.map((key, index) => (
+            <li key={key}>
+              <span>{byKey.get(key)?.label}</span>
+              <Button
+                type="text"
+                size="small"
+                icon={<ArrowUpOutlined />}
+                aria-label={t("上移")}
+                disabled={write.isPending || index === 0}
+                onClick={() => setDraft(moveListItem(draft, index, index - 1))}
+              />
+              <Button
+                type="text"
+                size="small"
+                icon={<ArrowDownOutlined />}
+                aria-label={t("下移")}
+                disabled={write.isPending || index + 1 === draft.length}
+                onClick={() => setDraft(moveListItem(draft, index, index + 1))}
+              />
+            </li>
+          ))}
+        </ol>
       </Modal>
     </Card>
   );

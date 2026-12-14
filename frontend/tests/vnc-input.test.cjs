@@ -16,17 +16,62 @@ const vnc = output.exports;
 // Values created inside the vm realm have foreign prototypes.
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-function loadInputHelper(name) {
+function loadInputHelper(name, globals = {}, modules = {}) {
   const file = path.join(__dirname, "../src/pages/system/vnc", name + ".ts");
   const { outputText } = ts.transpileModule(fs.readFileSync(file, "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   });
   const exports = {};
-  vm.runInNewContext(outputText, { exports, setTimeout, clearTimeout,
-    require: (id) => id === "./vncInput" ? vnc : i18nRequire(id),
+  vm.runInNewContext(outputText, { exports, setTimeout, clearTimeout, ...globals,
+    require: (id) => modules[id] ?? (id === "./vncInput" ? vnc : i18nRequire(id)),
   });
   return exports;
 }
+
+test("direct touch distinguishes small pinches from remote taps and scrolling", () => {
+  const { RemoteViewport } = loadInputHelper("../remote-desktop/remoteViewport");
+  const { attachViewportTouch } = loadInputHelper("../remote-desktop/viewportTouch", {}, {
+    "../vnc/vncInput": vnc,
+  });
+  const container = Object.assign(new EventTarget(), {
+    clientWidth: 320, clientHeight: 240,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 240 }),
+  });
+  const canvas = { style: {} };
+  let scale = 1;
+  const viewport = new RemoteViewport(container, {
+    getElement: () => canvas, getWidth: () => 640, getHeight: () => 480,
+    getScale: () => scale, scale: (next) => { scale = next; },
+  });
+  viewport.layout();
+  const observer = attachViewportTouch(container, viewport);
+  function touch(type, positions) {
+    const touches = positions.map(([clientX, clientY]) => ({ clientX, clientY }));
+    container.dispatchEvent(Object.assign(new Event(type), { touches }));
+  }
+  touch("touchstart", [[100, 100], [180, 100]]);
+  touch("touchmove", [[100, 110], [180, 110]]);
+  assert.equal(observer.handled(), false);
+  assert.equal(scale, 0.5);
+  touch("touchend", []);
+
+  touch("touchstart", [[100, 100], [180, 100]]);
+  touch("touchmove", [[95, 100], [185, 100]]);
+  assert.equal(observer.handled(), true);
+  assert.equal(scale, 0.5625);
+  assert.equal(canvas.style.left, "-17.5px");
+  touch("touchmove", [[103, 100], [193, 100]]);
+  assert.equal(canvas.style.left, "-9.5px");
+  touch("touchend", []);
+  viewport.fit();
+  assert.equal(scale, 0.5);
+  assert.equal(canvas.style.left, "0px");
+
+  touch("touchstart", [[100, 100], [180, 100]]);
+  touch("touchend", []);
+  assert.equal(observer.handled(), false);
+  observer.detach();
+});
 
 test("legacy VNC paste preserves Unicode without modifying the clipboard or sending Ctrl+V", () => {
   const { sendVncClipboard } = loadInputHelper("vncClipboard");
@@ -208,4 +253,79 @@ test("with pinch on, two fingers moving together still scroll", () => {
   assert.equal(scroll.type, "scroll");
   const [later] = pad.move([{ x: 90, y: 140 }, { x: 215, y: 140 }]);
   assert.equal(later.type, "scroll");
+});
+
+function clipboardFixture(protocol) {
+  const session = protocol + ":active";
+  const surface = { dataset: { remoteClipboard: session } };
+  const document = { hasFocus: () => true, visibilityState: "visible", activeElement: { closest: () => surface } };
+  const local = [], writes = [], chords = [], releases = [], preferences = new Map(), timers = new Map();
+  const window = new EventTarget();
+  let next = 0;
+  window.setTimeout = (fn) => { timers.set(++next,fn); return next; };
+  window.clearTimeout = (id) => timers.delete(id);
+  const target = {
+    session, write(text) { writes.push(text); return true; },
+    strokes(keys) { chords.push(Array.from(keys, key => key.code)); },
+    release(key) { releases.push(key.code); },
+  };
+  const clipboard = loadInputHelper("remoteClipboard", {
+    Event, window, document, navigator: { clipboard: { async writeText(text) { local.push(text); } } },
+  }, { "./viewerPrefs": {
+    storedFlag: (key, fallback) => preferences.get(key) ?? fallback(),
+    storeFlag: (key, value) => preferences.set(key, value),
+  } });
+  const disconnect = clipboard.listenForRemotePaste(() => target);
+  const emit = (type, props) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), props);
+    window.dispatchEvent(event);
+    return event;
+  };
+  const paste = text => emit("paste", { clipboardData: { types: ["text/plain"], getData: () => text } });
+  const flush = () => { for (const callback of timers.values()) callback(); timers.clear(); };
+  return { session, document, surface, local, writes, chords, releases, clipboard, disconnect, target, emit, paste, flush };
+}
+
+for (const protocol of ["vnc","rdp"]) {
+  test(protocol + " forwards one native text paste and isolates remote clipboard offers", () => {
+    const f = clipboardFixture(protocol);
+    assert.equal(f.clipboard.clipboardEnabled(), true);
+    f.emit("keydown",{ code:"ControlLeft",ctrlKey:true });
+    assert.equal(f.emit("keydown",{ code:"KeyV",ctrlKey:true }).defaultPrevented,false);
+    assert.equal(f.paste("你好\n世界").defaultPrevented,true);
+    f.flush();
+    assert.deepEqual(f.writes,["你好\n世界"]);
+    assert.deepEqual(f.releases,["ControlLeft"]);
+    assert.deepEqual(f.chords,[["ControlLeft","KeyV"]]);
+    f.clipboard.receiveRemoteText(f.session,"remote copy");
+    f.clipboard.receiveRemoteText(protocol + ":other","wrong session");
+    f.document.visibilityState = "hidden";
+    f.clipboard.receiveRemoteText(f.session,"background");
+    assert.deepEqual(f.local,["remote copy"]);
+    f.document.visibilityState = "visible";
+    f.paste("before switching");
+    f.surface.dataset.remoteClipboard = protocol + ":other";
+    f.flush();
+    assert.equal(f.chords.length,1);
+    assert.equal(f.paste("after switching").defaultPrevented,false);
+    f.surface.dataset.remoteClipboard = f.session;
+    f.clipboard.setClipboardEnabled(false);
+    assert.equal(f.paste("disabled").defaultPrevented,false);
+    f.clipboard.receiveRemoteText(f.session,"disabled");
+    assert.deepEqual(f.local,["remote copy"]);
+    f.disconnect();
+  });
+}
+test("typed legacy VNC paste and unmount never send an extra Ctrl+V", () => {
+  const f = clipboardFixture("vnc");
+  f.target.write = text => { f.writes.push(text); return "typed"; };
+  f.paste("字符");
+  f.flush();
+  assert.deepEqual(f.writes,["字符"]);
+  assert.deepEqual(f.chords,[]);
+  f.target.write = () => true;
+  f.paste("pending");
+  f.disconnect();
+  f.flush();
+  assert.deepEqual(f.chords,[]);
 });

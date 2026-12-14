@@ -1,5 +1,6 @@
 #![allow(clippy::missing_errors_doc)]
 
+use super::blog_sites::SiteQuery;
 use chrono::offset::Local;
 use loco_rs::prelude::*;
 use sea_orm::{
@@ -20,6 +21,8 @@ const ARTICLE_STATUSES: &[&str] = &["draft", "published", "archived"];
 #[derive(Debug, Deserialize, Serialize, utoipa::IntoParams, utoipa::ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ContentCategoryQueryParams {
+    /// 博客站点 ID，省略时仅查询默认站点 1。
+    pub site_id: Option<i32>,
     pub page: Option<u64>,
     pub page_size: Option<u64>,
     pub keyword: Option<String>,
@@ -29,6 +32,8 @@ pub struct ContentCategoryQueryParams {
 #[derive(Debug, Deserialize, Serialize, utoipa::IntoParams, utoipa::ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ContentArticleQueryParams {
+    /// 博客站点 ID，省略时仅查询默认站点 1。
+    pub site_id: Option<i32>,
     pub page: Option<u64>,
     pub page_size: Option<u64>,
     pub keyword: Option<String>,
@@ -63,6 +68,7 @@ impl ContentArticleQueryParams {
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct ContentCategoryRecord {
+    pub site_id: i32,
     pub id: i32,
     pub name: String,
     pub slug: String,
@@ -77,6 +83,8 @@ pub struct ContentCategoryRecord {
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct SaveContentCategoryParams {
+    /// 可选。也可在 URL 查询参数指定 site_id，两处同时提供时必须一致。
+    pub site_id: Option<i32>,
     pub name: String,
     pub slug: String,
     pub description: Option<String>,
@@ -86,6 +94,7 @@ pub struct SaveContentCategoryParams {
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct ContentArticleRecord {
+    pub site_id: i32,
     pub id: i32,
     pub category_id: i32,
     pub title: String,
@@ -106,6 +115,8 @@ pub struct ContentArticleRecord {
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct SaveContentArticleParams {
+    /// 可选。也可在 URL 查询参数指定 site_id，两处同时提供时必须一致。
+    pub site_id: Option<i32>,
     pub category_id: i32,
     pub title: String,
     pub slug: String,
@@ -119,6 +130,7 @@ pub struct SaveContentArticleParams {
     pub seo_description: Option<String>,
 }
 
+/// 分页查询指定站点的栏目。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     get,
     path = "/api/admin/content-categories",
@@ -137,6 +149,7 @@ pub async fn list_categories(
     let page = params.page();
     let page_size = params.page_size();
     let mut query = content_categories::Entity::find()
+        .filter(content_categories::Column::SiteId.eq(params.site_id.unwrap_or(1)))
         .order_by_asc(content_categories::Column::SortOrder)
         .order_by_desc(content_categories::Column::Id);
 
@@ -169,42 +182,63 @@ pub async fn list_categories(
     }))
 }
 
+/// 读取站内栏目。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     get,
     path = "/api/admin/content-categories/{id}",
     tag = "admin-content",
     security(("bearer_auth" = [])),
-    params(("id" = i32, Path)),
+    params(SiteQuery, ("id" = i32, Path)),
     responses((status = 200, body = ApiResponse<ContentCategoryRecord>))
 )]
 #[debug_handler]
 pub async fn get_category(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     authorize(&ctx, &auth, "system:content_category:list").await?;
-    let category = find_category(&ctx, id).await?;
+    let category = find_category(&ctx, site.id(), id).await?;
     Ok(responses::ok(ContentCategoryRecord::from(category)))
 }
 
+/// 创建站内栏目，短链接仅在本站唯一。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     post,
     path = "/api/admin/content-categories",
     tag = "admin-content",
     security(("bearer_auth" = [])),
+    params(SiteQuery),
     request_body = SaveContentCategoryParams,
-    responses((status = 200, body = ApiResponse<ContentCategoryRecord>))
+    responses((status = 200, body = ApiResponse<ContentCategoryRecord>),
+        (status = 400, description = "字段无效、站点不一致或站内短链接重复"),
+        (status = 404, description = "指定站点或站内记录不存在"))
 )]
 #[debug_handler]
 pub async fn create_category(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Json(params): Json<SaveContentCategoryParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:content_category:create").await?;
+    let site = site.with_body(params.site_id)?;
     validate_category_params(&params)?;
+    if site.id() != 1 {
+        let pool = crate::journal::sites::pool(&ctx)?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blog_sites WHERE id=$1)")
+                .bind(site.id())
+                .fetch_one(pool)
+                .await
+                .map_err(crate::journal::sites::database_error)?;
+        if !exists {
+            return Err(ApiError::not_found("站点不存在"));
+        }
+    }
     let category = content_categories::ActiveModel {
+        site_id: Set(site.id()),
         name: Set(params.name.trim().to_string()),
         slug: Set(params.slug.trim().to_string()),
         description: Set(trim_optional(params.description)),
@@ -215,30 +249,36 @@ pub async fn create_category(
         ..Default::default()
     }
     .insert(&ctx.db)
-    .await?;
+    .await
+    .map_err(content_write_error)?;
 
     Ok(responses::ok(ContentCategoryRecord::from(category)))
 }
 
+/// 更新站内栏目，不允许跨站迁移。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     put,
     path = "/api/admin/content-categories/{id}",
     tag = "admin-content",
     security(("bearer_auth" = [])),
-    params(("id" = i32, Path)),
+    params(SiteQuery, ("id" = i32, Path)),
     request_body = SaveContentCategoryParams,
-    responses((status = 200, body = ApiResponse<ContentCategoryRecord>))
+    responses((status = 200, body = ApiResponse<ContentCategoryRecord>),
+        (status = 400, description = "字段无效、站点不一致或站内短链接重复"),
+        (status = 404, description = "指定站点或站内记录不存在"))
 )]
 #[debug_handler]
 pub async fn update_category(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Path(id): Path<i32>,
     Json(params): Json<SaveContentCategoryParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:content_category:update").await?;
+    let site = site.with_body(params.site_id)?;
     validate_category_params(&params)?;
-    let category = find_category(&ctx, id).await?;
+    let category = find_category(&ctx, site.id(), id).await?;
     let mut active = category.into_active_model();
     active.name = Set(params.name.trim().to_string());
     active.slug = Set(params.slug.trim().to_string());
@@ -246,27 +286,29 @@ pub async fn update_category(
     active.sort_order = Set(params.sort_order.unwrap_or_default());
     active.enabled = Set(params.enabled.unwrap_or(true));
     active.updated_by = Set(Some(actor.id));
-    let category = active.update(&ctx.db).await?;
+    let category = active.update(&ctx.db).await.map_err(content_write_error)?;
 
     Ok(responses::ok(ContentCategoryRecord::from(category)))
 }
 
+/// 删除没有文章的本站栏目。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     delete,
     path = "/api/admin/content-categories/{id}",
     tag = "admin-content",
     security(("bearer_auth" = [])),
-    params(("id" = i32, Path)),
+    params(SiteQuery, ("id" = i32, Path)),
     responses((status = 200, body = ApiResponse<EmptyData>))
 )]
 #[debug_handler]
 pub async fn delete_category(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:content_category:delete").await?;
-    let category = find_category(&ctx, id).await?;
+    let category = find_category(&ctx, site.id(), id).await?;
     let article_count = content_articles::Entity::find()
         .filter(content_articles::Column::CategoryId.eq(id))
         .count(&ctx.db)
@@ -291,6 +333,7 @@ pub async fn delete_category(
     Ok(responses::empty())
 }
 
+/// 按栏目、状态和关键词查询站内文章。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     get,
     path = "/api/admin/content-articles",
@@ -308,7 +351,9 @@ pub async fn list_articles(
     authorize(&ctx, &auth, "system:content_article:list").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = content_articles::Entity::find().order_by_desc(content_articles::Column::Id);
+    let mut query = content_articles::Entity::find()
+        .filter(content_articles::Column::SiteId.eq(params.site_id.unwrap_or(1)))
+        .order_by_desc(content_articles::Column::Id);
 
     if let Some(keyword) = params.keyword.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(
@@ -346,41 +391,49 @@ pub async fn list_articles(
     }))
 }
 
+/// 读取本站文章，包含 Markdown 源文。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     get,
     path = "/api/admin/content-articles/{id}",
     tag = "admin-content",
     security(("bearer_auth" = [])),
-    params(("id" = i32, Path)),
+    params(SiteQuery, ("id" = i32, Path)),
     responses((status = 200, body = ApiResponse<ContentArticleRecord>))
 )]
 #[debug_handler]
 pub async fn get_article(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     authorize(&ctx, &auth, "system:content_article:list").await?;
-    let article = find_article(&ctx, id).await?;
+    let article = find_article(&ctx, site.id(), id).await?;
     Ok(responses::ok(ContentArticleRecord::from(article)))
 }
 
+/// 新建本站文章，栏目必须属于同一站点。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     post,
     path = "/api/admin/content-articles",
     tag = "admin-content",
     security(("bearer_auth" = [])),
+    params(SiteQuery),
     request_body = SaveContentArticleParams,
-    responses((status = 200, body = ApiResponse<ContentArticleRecord>))
+    responses((status = 200, body = ApiResponse<ContentArticleRecord>),
+        (status = 400, description = "字段无效、站点不一致或站内短链接重复"),
+        (status = 404, description = "指定站点或站内记录不存在"))
 )]
 #[debug_handler]
 pub async fn create_article(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Json(params): Json<SaveContentArticleParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:content_article:create").await?;
-    validate_article_params(&ctx, &params).await?;
+    let site = site.with_body(params.site_id)?;
+    validate_article_params(&ctx, site.id(), &params).await?;
     let status = params
         .status
         .as_deref()
@@ -388,6 +441,7 @@ pub async fn create_article(
         .trim()
         .to_string();
     let article = content_articles::ActiveModel {
+        site_id: Set(site.id()),
         category_id: Set(params.category_id),
         title: Set(params.title.trim().to_string()),
         slug: Set(params.slug.trim().to_string()),
@@ -404,30 +458,36 @@ pub async fn create_article(
         ..Default::default()
     }
     .insert(&ctx.db)
-    .await?;
+    .await
+    .map_err(content_write_error)?;
 
     Ok(responses::ok(ContentArticleRecord::from(article)))
 }
 
+/// 更新本站文章及其栏目。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     put,
     path = "/api/admin/content-articles/{id}",
     tag = "admin-content",
     security(("bearer_auth" = [])),
-    params(("id" = i32, Path)),
+    params(SiteQuery, ("id" = i32, Path)),
     request_body = SaveContentArticleParams,
-    responses((status = 200, body = ApiResponse<ContentArticleRecord>))
+    responses((status = 200, body = ApiResponse<ContentArticleRecord>),
+        (status = 400, description = "字段无效、站点不一致或站内短链接重复"),
+        (status = 404, description = "指定站点或站内记录不存在"))
 )]
 #[debug_handler]
 pub async fn update_article(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Path(id): Path<i32>,
     Json(params): Json<SaveContentArticleParams>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:content_article:update").await?;
-    validate_article_params(&ctx, &params).await?;
-    let article = find_article(&ctx, id).await?;
+    let site = site.with_body(params.site_id)?;
+    validate_article_params(&ctx, site.id(), &params).await?;
+    let article = find_article(&ctx, site.id(), id).await?;
     let mut active = article.into_active_model();
     active.category_id = Set(params.category_id);
     active.title = Set(params.title.trim().to_string());
@@ -446,27 +506,29 @@ pub async fn update_article(
     active.seo_title = Set(trim_optional(params.seo_title));
     active.seo_description = Set(trim_optional(params.seo_description));
     active.updated_by = Set(Some(actor.id));
-    let article = active.update(&ctx.db).await?;
+    let article = active.update(&ctx.db).await.map_err(content_write_error)?;
 
     Ok(responses::ok(ContentArticleRecord::from(article)))
 }
 
+/// 发布本站文章。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     post,
     path = "/api/admin/content-articles/{id}/publish",
     tag = "admin-content",
     security(("bearer_auth" = [])),
-    params(("id" = i32, Path)),
+    params(SiteQuery, ("id" = i32, Path)),
     responses((status = 200, body = ApiResponse<ContentArticleRecord>))
 )]
 #[debug_handler]
 pub async fn publish_article(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:content_article:publish").await?;
-    let article = find_article(&ctx, id).await?;
+    let article = find_article(&ctx, site.id(), id).await?;
     let mut active = article.into_active_model();
     active.status = Set("published".to_string());
     active.published_at = Set(Some(Local::now().into()));
@@ -476,22 +538,24 @@ pub async fn publish_article(
     Ok(responses::ok(ContentArticleRecord::from(article)))
 }
 
+/// 归档本站文章。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     post,
     path = "/api/admin/content-articles/{id}/archive",
     tag = "admin-content",
     security(("bearer_auth" = [])),
-    params(("id" = i32, Path)),
+    params(SiteQuery, ("id" = i32, Path)),
     responses((status = 200, body = ApiResponse<ContentArticleRecord>))
 )]
 #[debug_handler]
 pub async fn archive_article(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:content_article:update").await?;
-    let article = find_article(&ctx, id).await?;
+    let article = find_article(&ctx, site.id(), id).await?;
     let mut active = article.into_active_model();
     active.status = Set("archived".to_string());
     active.updated_by = Set(Some(actor.id));
@@ -500,22 +564,24 @@ pub async fn archive_article(
     Ok(responses::ok(ContentArticleRecord::from(article)))
 }
 
+/// 删除本站文章并写入回收站。使用 site_id 指定博客，缺省为 1。
 #[utoipa::path(
     delete,
     path = "/api/admin/content-articles/{id}",
     tag = "admin-content",
     security(("bearer_auth" = [])),
-    params(("id" = i32, Path)),
+    params(SiteQuery, ("id" = i32, Path)),
     responses((status = 200, body = ApiResponse<EmptyData>))
 )]
 #[debug_handler]
 pub async fn delete_article(
     auth: auth::JWT,
     State(ctx): State<AppContext>,
+    Query(site): Query<SiteQuery>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:content_article:delete").await?;
-    let article = find_article(&ctx, id).await?;
+    let article = find_article(&ctx, site.id(), id).await?;
     crate::services::recycle_bin::delete_row(
         &ctx.db,
         crate::services::recycle_bin::Deletion::new("content_articles", id, &article.title, &actor),
@@ -527,18 +593,41 @@ pub async fn delete_article(
     Ok(responses::empty())
 }
 
-async fn find_category(ctx: &AppContext, id: i32) -> ApiResult<content_categories::Model> {
+async fn find_category(
+    ctx: &AppContext,
+    site_id: i32,
+    id: i32,
+) -> ApiResult<content_categories::Model> {
     content_categories::Entity::find_by_id(id)
+        .filter(content_categories::Column::SiteId.eq(site_id))
         .one(&ctx.db)
         .await?
-        .ok_or_else(|| ApiError::bad_request("content category not found"))
+        .ok_or_else(|| ApiError::not_found("本站栏目不存在"))
 }
 
-async fn find_article(ctx: &AppContext, id: i32) -> ApiResult<content_articles::Model> {
+async fn find_article(
+    ctx: &AppContext,
+    site_id: i32,
+    id: i32,
+) -> ApiResult<content_articles::Model> {
     content_articles::Entity::find_by_id(id)
+        .filter(content_articles::Column::SiteId.eq(site_id))
         .one(&ctx.db)
         .await?
-        .ok_or_else(|| ApiError::bad_request("content article not found"))
+        .ok_or_else(|| ApiError::not_found("本站文章不存在"))
+}
+
+fn content_write_error(error: sea_orm::DbErr) -> ApiError {
+    match error.sql_err() {
+        Some(sea_orm::SqlErr::UniqueConstraintViolation(_)) => {
+            ApiError::bad_request("当前博客已使用该短链接，请更换 Slug")
+                .with_code("BLOG_SLUG_EXISTS")
+        }
+        Some(sea_orm::SqlErr::ForeignKeyConstraintViolation(_)) => {
+            ApiError::bad_request("博客站点或栏目已变更，请刷新后重试")
+        }
+        _ => error.into(),
+    }
 }
 
 fn validate_category_params(params: &SaveContentCategoryParams) -> ApiResult<()> {
@@ -548,9 +637,10 @@ fn validate_category_params(params: &SaveContentCategoryParams) -> ApiResult<()>
 
 async fn validate_article_params(
     ctx: &AppContext,
+    site_id: i32,
     params: &SaveContentArticleParams,
 ) -> ApiResult<()> {
-    find_category(ctx, params.category_id).await?;
+    find_category(ctx, site_id, params.category_id).await?;
     require_non_empty("title", &params.title)?;
     require_non_empty("content", &params.content)?;
     validate_slug(&params.slug)?;
@@ -610,6 +700,7 @@ impl From<content_categories::Model> for ContentCategoryRecord {
     fn from(category: content_categories::Model) -> Self {
         Self {
             id: category.id,
+            site_id: category.site_id,
             name: category.name,
             slug: category.slug,
             description: category.description,
@@ -627,6 +718,7 @@ impl From<content_articles::Model> for ContentArticleRecord {
     fn from(article: content_articles::Model) -> Self {
         Self {
             id: article.id,
+            site_id: article.site_id,
             category_id: article.category_id,
             title: article.title,
             slug: article.slug,

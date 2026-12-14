@@ -834,3 +834,8 @@
 		min-height: 44px;
 	}
 }
+
+.home-shortcut.is-drop-target { outline: 2px solid currentColor; outline-offset: -2px; }
+.home-favorites-order { list-style: none; padding: 0; max-height: 40vh; overflow: auto; }
+.home-favorites-order li { display: flex; gap: 6px; align-items: center; padding: 4px 0; }
+.home-favorites-order li > span { flex: 1; }

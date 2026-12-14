@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   CopyOutlined,
   DeleteOutlined,
@@ -6,7 +7,7 @@ import {
   PlusOutlined,
   ReloadOutlined,
 } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Button,
@@ -86,15 +87,11 @@ export function ApiKeysPage() {
   const [form] = Form.useForm<SaveApiKeyParams>();
   const queryClient = useQueryClient();
 
-  const apiKeysQuery = useQuery({
-    queryKey: ["admin-api-keys", page, pageSize, keyword, enabled],
-    queryFn: () =>
-      fetchApiKeys({
-        page,
-        page_size: pageSize,
-        keyword: keyword || undefined,
-        enabled,
-      }),
+  const apiKeysQuery = useTableQuery(["admin-api-keys"], fetchApiKeys, {
+    page,
+    page_size: pageSize,
+    keyword: keyword || undefined,
+    enabled,
   });
 
   const saveMutation = useMutation({
@@ -338,8 +335,9 @@ export function ApiKeysPage() {
       </Space>
       <DataTable<ApiKeyRecord>
         columns={columns}
+        pageSource={apiKeysQuery.pageSource}
         dataSource={apiKeysQuery.data?.items ?? []}
-        loading={apiKeysQuery.isLoading}
+        loading={apiKeysQuery.isFetching}
         pagination={{
           current: page,
           pageSize,

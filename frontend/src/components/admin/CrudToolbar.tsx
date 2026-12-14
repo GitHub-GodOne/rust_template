@@ -56,6 +56,7 @@ export function CrudToolbar({
   const renderAction = (action: ToolbarAction, block = false) => (
     <PermissionButton
       key={action.key}
+      data-shortcut-action={"toolbar-" + action.key}
       block={block}
       size={block ? "middle" : "small"}
       permission={action.permission}

@@ -1,0 +1,58 @@
+.table-view-actions {
+	display: flex;
+	justify-content: flex-end;
+	min-height: 28px;
+}
+.table-view-actions .ant-btn {
+	color: var(--ant-color-text-secondary, #64748b);
+}
+.table-column-grip {
+	position: absolute;
+	z-index: 2;
+	inset-block: 0;
+	inset-inline-end: -3px;
+	width: 8px;
+	background: transparent;
+	cursor: col-resize;
+	border: 0;
+	padding: 0;
+	touch-action: none;
+}
+.table-column-grip:hover,
+.table-column-grip:focus-visible {
+	background: rgba(94, 125, 181, 0.28);
+}
+.professional-data-table th.exportable-column {
+	position: relative;
+}
+.data-table-shell[aria-busy="true"] {
+	cursor: progress;
+}
+@media (max-width: 600px) {
+	.data-table-shell .ant-pagination,
+	.standard-table-pagination {
+		flex-wrap: wrap;
+		row-gap: 6px;
+	}
+	.table-view-actions .ant-btn {
+		min-width: 44px;
+		min-height: 36px;
+	}
+}
+
+@media (max-width: 576px) {
+	.data-table-shell .ant-pagination .ant-pagination-options,
+	.standard-table-pagination.ant-pagination .ant-pagination-options {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+	}
+}
+
+.table-export-staging {
+  position: fixed;
+  inset-inline-start: -100000px;
+  top: 0;
+  pointer-events: none;
+  contain: layout paint;
+}

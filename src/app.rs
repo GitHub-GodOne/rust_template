@@ -85,37 +85,21 @@ impl Hooks for App {
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(shutdown.clone());
-        let blog = timefold_blog::config::BlogConfig::from_settings(ctx.config.settings.as_ref())
-            .map_err(|e| loco_rs::Error::Message(e.to_string()))?;
-        if blog.enabled && blog.mode == timefold_blog::config::Mode::Integrated {
-            if !matches!(
-                &ctx.db,
-                sea_orm::DatabaseConnection::SqlxPostgresPoolConnection(_)
-            ) {
-                return Err(loco_rs::Error::Message("博客需要 PostgreSQL 数据库".into()));
+        crate::services::static_listeners::restore(ctx).await;
+        crate::journal::sites::restore(ctx).await;
+        tokio::select! {
+            result = async {admin.await} => Ok(result?),
+            () = crate::services::restart::wait() => {
+                Self::on_shutdown(ctx).await;
+                Ok(())
             }
-            let address = blog.address();
-            let listener = crate::services::listener::bind(&address.to_string())
-                .await
-                .map_err(|e| loco_rs::Error::Message(format!("博客监听 {address} 失败：{e}")))?;
-            let pages = timefold_blog::router(ctx)
-                .await
-                .map_err(|e| loco_rs::Error::Message(format!("博客初始化失败：{e:#}")))?;
-            tracing::info!(%address,"blog listening");
-            let public = axum::serve(
-                listener,
-                pages.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(shutdown);
-            tokio::try_join!(async { admin.await }, async { public.await })?;
-        } else {
-            admin.await?;
         }
-        Ok(())
     }
 
     /// Commands still running would otherwise outlive the server.
-    async fn on_shutdown(_ctx: &AppContext) {
+    async fn on_shutdown(ctx: &AppContext) {
+        crate::journal::sites::shutdown(ctx).await;
+        crate::services::static_listeners::stop(ctx).await;
         crate::services::child_processes::terminate_all().await;
     }
 
@@ -137,6 +121,8 @@ impl Hooks for App {
     }
 
     async fn after_routes(router: axum::Router, ctx: &AppContext) -> Result<axum::Router> {
+        crate::journal::sites::install(ctx);
+        crate::services::static_listeners::install(ctx);
         crate::services::database_health::start_service_watchdog(ctx.db.clone());
         if !matches!(ctx.environment, Environment::Test) {
             crate::services::temperature_monitor::start_collector(ctx.db.clone());
@@ -257,6 +243,11 @@ impl Hooks for App {
         truncate_table(&ctx.db, system_settings::Entity).await?;
         truncate_table(&ctx.db, email_templates::Entity).await?;
         truncate_table(&ctx.db, operation_logs::Entity).await?;
+        truncate_table(
+            &ctx.db,
+            crate::models::_entities::resource_visibility_rules::Entity,
+        )
+        .await?;
         truncate_table(&ctx.db, role_data_scopes::Entity).await?;
         truncate_table(&ctx.db, role_menus::Entity).await?;
         truncate_table(&ctx.db, role_permissions::Entity).await?;

@@ -174,27 +174,51 @@ pub struct ProcessRecord {
 )]
 #[debug_handler]
 pub async fn overview(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:monitor:view").await?;
+    let actor = authorize(&ctx, &auth, "system:monitor:view").await?;
 
+    let task_runs = super::scheduled_tasks::visible_runs(&ctx, actor.id).await?;
+    let backups = database_backups::Entity::find().filter(
+        crate::models::resource_visibility::with_system_jobs(
+            &ctx.db,
+            actor.id,
+            crate::models::resource_visibility::Access::Owner(actor.id),
+            database_backups::Column::CreatedBy,
+        )
+        .await?,
+    );
     let db_ok = ctx.db.ping().await.is_ok();
-    let task_success_count = scheduled_task_runs::Entity::find()
+    let task_success_count = task_runs
+        .clone()
         .filter(scheduled_task_runs::Column::Status.eq("success"))
         .count(&ctx.db)
         .await?;
-    let task_failed_count = scheduled_task_runs::Entity::find()
+    let task_failed_count = task_runs
+        .clone()
         .filter(scheduled_task_runs::Column::Status.eq("failed"))
         .count(&ctx.db)
         .await?;
-    let backup_success_count = database_backups::Entity::find()
+    let backup_success_count = backups
+        .clone()
         .filter(database_backups::Column::Status.eq("success"))
         .count(&ctx.db)
         .await?;
-    let backup_failed_count = database_backups::Entity::find()
+    let backup_failed_count = backups
+        .clone()
         .filter(database_backups::Column::Status.eq("failed"))
         .count(&ctx.db)
         .await?;
-    let rate_limit_event_count = rate_limit_events::Entity::find().count(&ctx.db).await?;
+    let rate_limit_event_count = rate_limit_events::Entity::find()
+        .filter(
+            super::users_admin::attributed_scope(&ctx, &actor, rate_limit_events::Column::UserId)
+                .await?,
+        )
+        .count(&ctx.db)
+        .await?;
     let error_log_count = operation_logs::Entity::find()
+        .filter(
+            super::users_admin::attributed_scope(&ctx, &actor, operation_logs::Column::UserId)
+                .await?,
+        )
         .filter(operation_logs::Column::Level.eq("error"))
         .count(&ctx.db)
         .await?;

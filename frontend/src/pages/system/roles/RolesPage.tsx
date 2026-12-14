@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   DatabaseOutlined,
   EditOutlined,
@@ -7,6 +8,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Checkbox, Input, Modal, Select, Space, Switch, message } from "antd";
 import { Form } from "../../../components/Form";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 type CheckboxValueType = string | number | boolean;
 import type { ColumnsType } from "antd/es/table";
 import { useState } from "react";
@@ -31,7 +33,7 @@ import { t, tData } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 
 export function RolesPage() {
-  const [page, setPage] = useState(1);
+  const { page, pageSize, onChange: changePage } = useServerPagination();
   const [editing, setEditing] = useState<RoleRecord | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [dataScopeRole, setDataScopeRole] = useState<RoleRecord | null>(null);
@@ -43,9 +45,9 @@ export function RolesPage() {
   const effectiveDataScope = useAuthStore((state) => state.effectiveDataScope);
   const showTenantSelect = effectiveDataScope === "all";
 
-  const rolesQuery = useQuery({
-    queryKey: ["admin-roles", page],
-    queryFn: () => fetchRoles({ page, page_size: 10 }),
+  const rolesQuery = useTableQuery(["admin-roles"], fetchRoles, {
+    page,
+    page_size: pageSize,
   });
   const tenantsQuery = useQuery({
     queryKey: ["admin-tenants-all"],
@@ -193,12 +195,14 @@ export function RolesPage() {
     >
       <DataTable<RoleRecord>
         columns={columns}
+        pageSource={rolesQuery.pageSource}
         dataSource={rolesQuery.data?.items ?? []}
-        loading={rolesQuery.isLoading}
+        loading={rolesQuery.isFetching}
         pagination={{
           current: page,
+          pageSize,
           total: rolesQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
       <Modal

@@ -1,3 +1,4 @@
+import type { Locale } from "../i18n";
 import type { CatalogPage } from "../app/formRequirements";
 import type { AdminMenuItem } from "../app/menu";
 import {
@@ -17,6 +18,7 @@ export type ApiResponse<T> = {
 };
 
 export type LoginRequest = {
+  locale?: Locale;
   email: string;
   password: string;
   captcha_id?: string;
@@ -46,6 +48,7 @@ export type LoginResponse = {
 };
 
 export type CurrentResponse = {
+  locale?: Locale;
   desktop_catalog?: { pages: CatalogPage[] };
   pid: string;
   name: string;

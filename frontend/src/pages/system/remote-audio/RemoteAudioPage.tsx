@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   MutedOutlined,
   PauseCircleOutlined,
@@ -15,8 +16,8 @@ import {
   Select,
   Slider,
   Space,
-  Tag,
   Tabs,
+  Tag,
   Tooltip,
   Typography,
 } from "antd";
@@ -39,8 +40,8 @@ import { formatBytes } from "../../../components/admin/finder/finderModel";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { useRemoteAudioStore } from "../../../stores/remoteAudio";
-import { PublicAudioSettingsCard } from "./PublicAudioSettingsCard";
 import { MusicRadioCard } from "./MusicRadioCard";
+import { PublicAudioSettingsCard } from "./PublicAudioSettingsCard";
 import "./remoteAudio.css";
 
 const QUALITY_KEY = "gpt-images-admin-remote-audio-quality";
@@ -289,21 +290,23 @@ function SessionsCard() {
   const [search, setSearch] = useState("");
   const playerStatus = useRemoteAudioStore((state) => state.status);
 
-  const sessionsQuery = useQuery({
-    queryKey: [REMOTE_AUDIO_SESSIONS_KEY, page, pageSize, status, search],
-    queryFn: () =>
-      fetchRemoteAudioSessions({
-        page,
-        page_size: pageSize,
-        status: status === "all" ? undefined : status,
-        keyword: search || undefined,
-      }),
-    // Live rows keep counting.
-    refetchInterval: (query) =>
-      query.state.data?.items.some((item) => item.status === "live")
-        ? 5000
-        : false,
-  });
+  const sessionsQuery = useTableQuery(
+    [REMOTE_AUDIO_SESSIONS_KEY],
+    fetchRemoteAudioSessions,
+    {
+      page,
+      page_size: pageSize,
+      status: status === "all" ? undefined : status,
+      keyword: search || undefined,
+    },
+    {
+      // Live rows keep counting.
+      refetchInterval: (query) =>
+        query.state.data?.items.some((item) => item.status === "live")
+          ? 5000
+          : false,
+    },
+  );
   const { refetch } = sessionsQuery;
 
   // A session that just started or ended shows up right away.
@@ -433,8 +436,9 @@ function SessionsCard() {
       <DataTable<RemoteAudioSession>
         rowKey="id"
         columns={columns}
+        pageSource={sessionsQuery.pageSource}
         dataSource={sessionsQuery.data?.items ?? []}
-        loading={sessionsQuery.isLoading}
+        loading={sessionsQuery.isFetching}
         pagination={{
           current: page,
           pageSize,
@@ -452,12 +456,20 @@ function SessionsCard() {
 export function RemoteAudioPage() {
   return (
     <CrudPage title={t("远程音频")} className="remote-audio-page">
-      <Tabs className="remote-audio-tabs" defaultActiveKey="local" items={[
-        { key: "local", label: t("本机声音"), children: <ListenCard /> },
-        { key: "music", label: t("音乐电台"), children: <MusicRadioCard /> },
-        { key: "public", label: t("公开与外部电台"), children: <PublicAudioSettingsCard /> },
-        { key: "sessions", label: t("收听记录"), children: <SessionsCard /> },
-      ]} />
+      <Tabs
+        className="remote-audio-tabs"
+        defaultActiveKey="local"
+        items={[
+          { key: "local", label: t("本机声音"), children: <ListenCard /> },
+          { key: "music", label: t("音乐电台"), children: <MusicRadioCard /> },
+          {
+            key: "public",
+            label: t("公开与外部电台"),
+            children: <PublicAudioSettingsCard />,
+          },
+          { key: "sessions", label: t("收听记录"), children: <SessionsCard /> },
+        ]}
+      />
     </CrudPage>
   );
 }

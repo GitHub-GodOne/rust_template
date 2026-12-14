@@ -76,9 +76,15 @@ export function BackupRestoreDialog({
       <Space direction="vertical" size="middle" style={{ width: "100%" }}>
         <Descriptions column={1} bordered size="small">
           <Descriptions.Item label={t("备份数据库")}>
-            {backup.database_label ?? t("当前项目数据库")}
-            {archive.data?.database && ` · ${archive.data.database}`}
+            {archive.data?.database ??
+              backup.database_label ??
+              t("当前项目数据库")}
           </Descriptions.Item>
+          {archive.data && (
+            <Descriptions.Item label={t("可选表数")}>
+              {archive.data.tables.length}
+            </Descriptions.Item>
+          )}
           <Descriptions.Item label={t("文件名")}>
             {backup.filename}
           </Descriptions.Item>
@@ -118,23 +124,33 @@ export function BackupRestoreDialog({
           <Radio.Button value="selected">{t("指定表")}</Radio.Button>
           <Radio.Button value="all">{t("全部表（整库还原）")}</Radio.Button>
         </Radio.Group>
-        {mode === "selected" && (
-          <Select
-            mode="multiple"
-            allowClear
-            showSearch
-            optionFilterProp="label"
-            disabled={!archive.isSuccess || restore.isPending}
-            placeholder={t("搜索并选择要还原的表")}
-            style={{ width: "100%" }}
-            value={ids}
-            onChange={setIds}
-            options={archive.data?.tables.map((table) => ({
-              value: table.id,
-              label: `${qualified(table.schema)}.${qualified(table.name)}`,
-            }))}
-          />
-        )}
+        {archive.data?.tables.length === 0 &&
+          !archive.data.full_restore_only && (
+            <Alert
+              showIcon
+              type="info"
+              message={t("此归档没有表数据条目。请核对备份数据库后重新备份。")}
+            />
+          )}
+        {mode === "selected" &&
+          archive.isSuccess &&
+          archive.data.tables.length > 0 && (
+            <Select
+              mode="multiple"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              disabled={!archive.isSuccess || restore.isPending}
+              placeholder={t("搜索并选择要还原的表")}
+              style={{ width: "100%" }}
+              value={ids}
+              onChange={setIds}
+              options={archive.data?.tables.map((table) => ({
+                value: table.id,
+                label: `${qualified(table.schema)}.${qualified(table.name)}`,
+              }))}
+            />
+          )}
         <Alert
           showIcon
           type="warning"

@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   ApartmentOutlined,
   CodeOutlined,
@@ -74,6 +75,7 @@ import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { reportError } from "../../../utils/diagnostics";
@@ -299,10 +301,26 @@ function parseCommandLineForEdit(
 }
 
 export function CommandsPage() {
-  const [templatePage, setTemplatePage] = useState(1);
-  const [runPage, setRunPage] = useState(1);
-  const [workflowPage, setWorkflowPage] = useState(1);
-  const [workflowRunPage, setWorkflowRunPage] = useState(1);
+  const {
+    page: templatePage,
+    pageSize: templatePageSize,
+    onChange: changeTemplatePage,
+  } = useServerPagination();
+  const {
+    page: runPage,
+    pageSize: runPageSize,
+    onChange: changeRunPage,
+  } = useServerPagination();
+  const {
+    page: workflowPage,
+    pageSize: workflowPageSize,
+    onChange: changeWorkflowPage,
+  } = useServerPagination();
+  const {
+    page: workflowRunPage,
+    pageSize: workflowRunPageSize,
+    onChange: changeWorkflowRunPage,
+  } = useServerPagination();
   const [editing, setEditing] = useState<CommandTemplateRecord | null>(null);
   const [editingWorkflow, setEditingWorkflow] =
     useState<CommandWorkflowRecord | null>(null);
@@ -321,6 +339,7 @@ export function CommandsPage() {
   const [previewError, setPreviewError] = useState<string>();
   const [previewLoading, setPreviewLoading] = useState(false);
   const [logs, setLogs] = useState<CommandRunLogRecord[]>([]);
+  const canRunTemplates = useAuthStore(s => s.hasPermission("system:command:run"));
   const [templateForm] = Form.useForm<SaveCommandTemplateParams>();
   const [workflowForm] = Form.useForm<WorkflowFormValues>();
   const [runForm] = Form.useForm<RunFormValues>();
@@ -363,10 +382,14 @@ export function CommandsPage() {
     ? '. .\\env.ps1\n$env:APP_ENV = "dev"'
     : "source .env\nexport APP_ENV=dev";
 
-  const templatesQuery = useQuery({
-    queryKey: ["admin-command-templates", templatePage],
-    queryFn: () => fetchCommandTemplates({ page: templatePage, page_size: 10 }),
-  });
+  const templatesQuery = useTableQuery(
+    ["admin-command-templates"],
+    fetchCommandTemplates,
+    {
+      page: templatePage,
+      page_size: templatePageSize,
+    },
+  );
   const templateOptionsQuery = useQuery({
     queryKey: ["admin-command-template-options"],
     queryFn: () => fetchCommandTemplates({ page: 1, page_size: 100 }),
@@ -377,21 +400,29 @@ export function CommandsPage() {
     enabled: canListApiKeys,
     staleTime: 30_000,
   });
-  const runsQuery = useQuery({
-    queryKey: ["admin-command-runs", runPage],
-    queryFn: () => fetchCommandRuns({ page: runPage, page_size: 10 }),
-    refetchInterval: 3000,
-  });
-  const workflowsQuery = useQuery({
-    queryKey: ["admin-command-workflows", workflowPage],
-    queryFn: () => fetchCommandWorkflows({ page: workflowPage, page_size: 10 }),
-  });
-  const workflowRunsQuery = useQuery({
-    queryKey: ["admin-command-workflow-runs", workflowRunPage],
-    queryFn: () =>
-      fetchCommandWorkflowRuns({ page: workflowRunPage, page_size: 10 }),
-    refetchInterval: 3000,
-  });
+  const runsQuery = useTableQuery(
+    ["admin-command-runs"],
+    fetchCommandRuns,
+    { page: runPage, page_size: runPageSize },
+    { refetchInterval: 3000 },
+  );
+  const workflowsQuery = useTableQuery(
+    ["admin-command-workflows"],
+    fetchCommandWorkflows,
+    {
+      page: workflowPage,
+      page_size: workflowPageSize,
+    },
+  );
+  const workflowRunsQuery = useTableQuery(
+    ["admin-command-workflow-runs"],
+    fetchCommandWorkflowRuns,
+    {
+      page: workflowRunPage,
+      page_size: workflowRunPageSize,
+    },
+    { refetchInterval: 3000 },
+  );
   const detailQuery = useQuery({
     queryKey: ["admin-command-run", detailRunId],
     queryFn: () => fetchCommandRun(detailRunId as number),
@@ -745,6 +776,7 @@ export function CommandsPage() {
     templateForm.setFieldsValue(
       record ?? {
         working_directory: "",
+        run_on_startup: false,
         enabled: true,
       },
     );
@@ -756,6 +788,7 @@ export function CommandsPage() {
     templateForm.resetFields();
     templateForm.setFieldsValue({
       ...record,
+      run_on_startup: false,
       name: t("{0} 副本", record.name),
       code: `${record.code}_copy`,
     });
@@ -925,6 +958,10 @@ export function CommandsPage() {
       dataIndex: "enabled",
       width: 90,
       render: (value) => <StatusTag active={value} />,
+    },
+    {
+      title: t("项目启动时运行"), dataIndex: "run_on_startup", width: 140,
+      render: (on:boolean) => on ? t("是") : "—",
     },
     {
       title: t("操作"),
@@ -1342,12 +1379,14 @@ export function CommandsPage() {
             children: (
               <DataTable<CommandTemplateRecord>
                 columns={templateColumns}
+                pageSource={templatesQuery.pageSource}
                 dataSource={templatesQuery.data?.items ?? []}
-                loading={templatesQuery.isLoading}
+                loading={templatesQuery.isFetching}
                 pagination={{
                   current: templatePage,
+                  pageSize: templatePageSize,
                   total: templatesQuery.data?.total ?? 0,
-                  onChange: setTemplatePage,
+                  onChange: changeTemplatePage,
                 }}
               />
             ),
@@ -1358,12 +1397,14 @@ export function CommandsPage() {
             children: (
               <DataTable<CommandWorkflowRecord>
                 columns={workflowColumns}
+                pageSource={workflowsQuery.pageSource}
                 dataSource={workflowsQuery.data?.items ?? []}
-                loading={workflowsQuery.isLoading}
+                loading={workflowsQuery.isFetching}
                 pagination={{
                   current: workflowPage,
+                  pageSize: workflowPageSize,
                   total: workflowsQuery.data?.total ?? 0,
-                  onChange: setWorkflowPage,
+                  onChange: changeWorkflowPage,
                 }}
               />
             ),
@@ -1374,12 +1415,14 @@ export function CommandsPage() {
             children: (
               <DataTable<CommandWorkflowRunRecord>
                 columns={workflowRunColumns}
+                pageSource={workflowRunsQuery.pageSource}
                 dataSource={workflowRunsQuery.data?.items ?? []}
-                loading={workflowRunsQuery.isLoading}
+                loading={workflowRunsQuery.isFetching}
                 pagination={{
                   current: workflowRunPage,
+                  pageSize: workflowRunPageSize,
                   total: workflowRunsQuery.data?.total ?? 0,
-                  onChange: setWorkflowRunPage,
+                  onChange: changeWorkflowRunPage,
                 }}
               />
             ),
@@ -1390,12 +1433,14 @@ export function CommandsPage() {
             children: (
               <DataTable<CommandRunRecord>
                 columns={runColumns}
+                pageSource={runsQuery.pageSource}
                 dataSource={runsQuery.data?.items ?? []}
-                loading={runsQuery.isLoading}
+                loading={runsQuery.isFetching}
                 pagination={{
                   current: runPage,
+                  pageSize: runPageSize,
                   total: runsQuery.data?.total ?? 0,
-                  onChange: setRunPage,
+                  onChange: changeRunPage,
                 }}
               />
             ),
@@ -1468,6 +1513,9 @@ export function CommandsPage() {
           </Form.Item>
           <Form.Item name="timeout_seconds" label={t("超时时间（秒）")}>
             <Input type="number" min={1} />
+          </Form.Item>
+          <Form.Item name="run_on_startup" label={t("项目启动时运行")} valuePropName="checked">
+            <Switch disabled={!canRunTemplates && !editing?.run_on_startup} />
           </Form.Item>
           <Form.Item name="enabled" label={t("启用")} valuePropName="checked">
             <Switch />

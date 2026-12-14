@@ -1,3 +1,7 @@
+import { useShortcut } from "../../../layouts/shortcuts/ShortcutProvider";
+import { attachViewportTouch } from "../remote-desktop/viewportTouch";
+import { receiveRemoteText } from "../vnc/remoteClipboard";
+import { useRemotePaste } from "../vnc/useRemotePaste";
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
@@ -32,7 +36,6 @@ import {
   Select,
   Space,
   Switch,
-  Table,
   Tooltip,
   Typography,
   message,
@@ -54,6 +57,7 @@ import {
   saveRdpTargets,
 } from "../../../api/admin/rdp";
 import { Form, rejectInvalidForm } from "../../../components/Form";
+import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
@@ -61,35 +65,32 @@ import { createClientId } from "../../../utils/clientId";
 import { reportError, showValidationHint } from "../../../utils/diagnostics";
 import "../vnc/vnc.css";
 import { RemoteKeyboardInput } from "../vnc/RemoteKeyboardInput";
-import { RemoteResolutionSelect, useResolutionPreference } from "../vnc/RemoteResolutionSelect";
+import {
+  RemoteResolutionSelect,
+  useResolutionPreference,
+} from "../vnc/RemoteResolutionSelect";
 import {
   RemoteClipboardDrawer,
   TrackpadCursor,
   VncQuickBar,
   VncShortcutsDrawer,
 } from "../vnc/VncQuickBar";
-import { useRemoteWorkspace } from "../vnc/useRemoteWorkspace";
+import { useWorkspaceViewport } from "../../../layouts/useWorkspaceViewport";
 import { useVncPointerModes } from "../vnc/useVncPointerModes";
-import {
-  prefersTrackpad,
-  storeFlag,
-  storedFlag,
-} from "../vnc/viewerPrefs";
+import { prefersTrackpad, storeFlag, storedFlag } from "../vnc/viewerPrefs";
 import {
   KEYS,
   type KeyStroke,
   type ModifierName,
-  type Point,
-  centroid,
   charStroke,
   comboSequence,
   letterKey,
-  spread,
   textStrokes,
   withModifiers,
 } from "../vnc/vncInput";
 import { attachGuacamoleInput, guacamoleSurface } from "./guacamolePointer";
-import { RemoteViewport, type ViewportState } from "./remoteViewport";
+import { RemoteViewport, type ViewportState } from "../remote-desktop/remoteViewport";
+import { ViewportZoomBadge } from "../remote-desktop/ViewportZoomBadge";
 
 type SessionStatus = "connecting" | "connected" | "disconnected" | "error";
 
@@ -195,13 +196,6 @@ type DesktopProps = {
   onViewport: (id: string, viewport?: RemoteViewport) => void;
   onZoomedChange: (id: string, zoomed: boolean) => void;
 };
-
-/** Finger travel (px) before a one-finger touch pans instead of clicking. */
-const PAN_SLOP = 8;
-
-function touchPoints(list: TouchList): Point[] {
-  return Array.from(list, (touch) => ({ x: touch.clientX, y: touch.clientY }));
-}
 
 const Desktop = memo(function Desktop({
   session,
@@ -317,63 +311,12 @@ const Desktop = memo(function Desktop({
         Math.exp(-event.deltaY / 300),
       );
     };
-    // Touch mode: taps click (Guacamole's touchscreen), one finger drags the
-    // view and two fingers pinch-zoom it. Trackpad mode handles touches in
-    // useVncPointerModes before they get here.
-    let touchView: {
-      last: Point;
-      spread: number;
-      travel: number;
-      multi: boolean;
-    } | null = null;
-    const handleTouchStart = (event: TouchEvent) => {
-      if (trackpadRef.current) return;
-      const points = touchPoints(event.touches);
-      touchView = {
-        last: centroid(points),
-        spread: spread(points),
-        travel: touchView?.travel ?? 0,
-        multi: (touchView?.multi ?? false) || points.length > 1,
-      };
-    };
-    const handleTouchMove = (event: TouchEvent) => {
-      if (trackpadRef.current || !touchView || event.touches.length === 0) {
-        return;
-      }
-      const points = touchPoints(event.touches);
-      const next = centroid(points);
-      const deltaX = next.x - touchView.last.x;
-      const deltaY = next.y - touchView.last.y;
-      touchView.travel += Math.hypot(deltaX, deltaY);
-      if (points.length > 1) {
-        const nextSpread = spread(points);
-        if (touchView.spread > 0) {
-          viewport.zoomAt(next.x, next.y, nextSpread / touchView.spread);
-        }
-        viewport.panBy(deltaX, deltaY);
-        touchView.spread = nextSpread;
-      } else if (!touchView.multi && touchView.travel > PAN_SLOP) {
-        viewport.panBy(deltaX, deltaY);
-      }
-      touchView.last = next;
-    };
-    const handleTouchEnd = (event: TouchEvent) => {
-      if (!touchView) return;
-      const points = touchPoints(event.touches);
-      if (points.length === 0) {
-        touchView = null;
-        return;
-      }
-      touchView.last = centroid(points);
-      touchView.spread = spread(points);
-    };
+    const touch = attachViewportTouch(container, viewport, {
+      enabled: () => !trackpadRef.current, panOneFinger: true,
+    });
     const captureOptions = { capture: true, passive: false } as const;
     container.addEventListener("pointermove", handleMouseMove);
     container.addEventListener("wheel", handleWheel, captureOptions);
-    container.addEventListener("touchstart", handleTouchStart, captureOptions);
-    container.addEventListener("touchmove", handleTouchMove, captureOptions);
-    container.addEventListener("touchend", handleTouchEnd, captureOptions);
-    container.addEventListener("touchcancel", handleTouchEnd, captureOptions);
     const keyboard = new Guacamole.Keyboard(field);
     // Guacamole 1.5 advances one UTF-16 unit per character in IME commits.
     // Use the same Unicode keysyms as the mobile keyboard for composed text.
@@ -412,13 +355,13 @@ const Desktop = memo(function Desktop({
       if (state === 5) onStatus(id, "disconnected");
     };
     client.onclipboard = (stream, mimetype) => {
-      if (!mimetype.startsWith("text/")) return;
+      if (mimetype.split(";")[0].trim().toLowerCase() !== "text/plain") return;
       const reader = new Guacamole.StringReader(stream);
       let text = "";
       reader.ontext = (chunk) => {
         text += chunk;
       };
-      reader.onend = () => onClipboard(id, text);
+      reader.onend = () => { if (clientRef.current === client) onClipboard(id, text); };
     };
     // React StrictMode may mount and clean up effects once before the real mount.
     const connectTimer = window.setTimeout(() => client.connect(), 0);
@@ -437,22 +380,7 @@ const Desktop = memo(function Desktop({
       container.removeEventListener("pointerdown", resumeAudio);
       container.removeEventListener("pointermove", handleMouseMove);
       container.removeEventListener("wheel", handleWheel, captureOptions);
-      container.removeEventListener(
-        "touchstart",
-        handleTouchStart,
-        captureOptions,
-      );
-      container.removeEventListener(
-        "touchmove",
-        handleTouchMove,
-        captureOptions,
-      );
-      container.removeEventListener("touchend", handleTouchEnd, captureOptions);
-      container.removeEventListener(
-        "touchcancel",
-        handleTouchEnd,
-        captureOptions,
-      );
+      touch.detach();
       observer.disconnect();
       removeMouseInput();
       display.onresize = null;
@@ -514,6 +442,7 @@ const Desktop = memo(function Desktop({
   return (
     <div
       ref={stageRef}
+      data-remote-clipboard={active && status === "connected" ? "rdp:" + id : undefined}
       className={`vnc-viewer-stage${rightClickArmed ? " is-right-click-armed" : ""}${trackpad ? " is-trackpad" : ""}`}
       style={{ display: active ? "block" : "none" }}
       onPointerDown={updatePointer}
@@ -527,12 +456,7 @@ const Desktop = memo(function Desktop({
       <span ref={pointerRef} className="vnc-local-pointer" aria-hidden="true" />
       <TrackpadCursor ref={trackpadCursorRef} />
       {status === "connected" && view?.zoomed ? (
-        <div className="rdp-zoom-badge">
-          <span>{Math.round(view.scale * 100)}%</span>
-          <button type="button" onClick={() => viewportRef.current?.fit()}>
-            {t("适应窗口")}
-          </button>
-        </div>
+        <ViewportZoomBadge scale={view.scale} onFit={() => viewportRef.current?.fit()} />
       ) : null}
       <div
         ref={host}
@@ -601,6 +525,8 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   const [manageOpen, setManageOpen] = useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
   const [viewerExpanded, setViewerExpanded] = useState(false);
+  const toggleFullscreen = () => setViewerExpanded(current => !current);
+  useShortcut("remoteFullscreen", toggleFullscreen, visible);
   const [editing, setEditing] = useState<RdpTarget | null>();
   const [busy, setBusy] = useState(false);
   const [manualLogin, setManualLogin] = useState(false);
@@ -614,7 +540,10 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   const [showQuickBar, setShowQuickBar] = useState(() =>
     storedFlag(rdpQuickBarStorageKey, () => true),
   );
-  const [resolution, changeResolution] = useResolutionPreference(rdpResolutionStorageKey, defaultResolution);
+  const [resolution, changeResolution] = useResolutionPreference(
+    rdpResolutionStorageKey,
+    defaultResolution,
+  );
   const [zoomedSessions, setZoomedSessions] = useState<string[]>([]);
   const viewports = useRef(new Map<string, RemoteViewport>());
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -677,7 +606,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
     disabled: !target.enabled,
   }));
 
-  const pageRef = useRemoteWorkspace(workspaceRef, visible);
+  const pageRef = useWorkspaceViewport(visible, workspaceRef);
 
   // Hides the admin chrome (header, dock) that would cover the remote screen.
   useEffect(() => {
@@ -763,7 +692,6 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
     if (viewport.zoomed) viewport.fit();
     else viewport.actualSize();
   };
-
 
   const openLogin = (target: RdpTarget | undefined, reconnect?: string) => {
     if (!target) {
@@ -869,6 +797,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   };
 
   const handleClipboard = useCallback((id: string, text: string) => {
+    receiveRemoteText("rdp:" + id, text);
     setRemoteClipboards((old) => ({ ...old, [id]: text }));
   }, []);
 
@@ -954,6 +883,13 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
     writer.sendEnd();
     return true;
   };
+
+  useRemotePaste({
+    session: visible && activeSession?.status === "connected" ? "rdp:" + activeSession.id : null,
+    write: pasteToRemote,
+    strokes: sendStrokes,
+    release: (key) => activeClient()?.sendKeyEvent(0, key.keysym),
+  });
 
   const typeText = (text: string) => {
     const client = activeClient();
@@ -1247,7 +1183,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
                       )
                     }
                     aria-label={viewerExpanded ? t("退出全屏") : t("全屏显示")}
-                    onClick={() => setViewerExpanded((current) => !current)}
+                    onClick={toggleFullscreen}
                   />
                 </Tooltip>
                 <Tooltip title={t("断开连接")}>
@@ -1712,7 +1648,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
         >
           {t("添加电脑")}
         </Button>
-        <Table
+        <DataTable
           rowKey="key"
           dataSource={targets.data}
           pagination={false}

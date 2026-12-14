@@ -1,5 +1,5 @@
 [workspace]
-members = ["blog"]
+members = ["migration"]
 
 # Apply release settings to the workspace root. The nested `rathole` crate's
 # profile is ignored by Cargo when it is not declared here.
@@ -25,7 +25,8 @@ loco-rs = { version = "0.16" }
 
 [dependencies]
 tempfile = "3"
-timefold-blog = { path = "blog" }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls","postgres","chrono","derive"] }
 loco-rs = { workspace = true  }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }

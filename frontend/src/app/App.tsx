@@ -9,13 +9,14 @@ import enUS from "antd/locale/en_US";
 import zhCN from "antd/locale/zh_CN";
 import dayjs from "dayjs";
 import "dayjs/locale/zh-cn";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { BrowserRouter } from "react-router-dom";
 import { ApiRequestError } from "../api/client";
 import { DiagnosticHost } from "../components/DiagnosticHost";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { ReauthHost } from "../components/ReauthHost";
 import { isEnglish } from "../i18n";
+import { useAuthStore } from "../stores/auth";
 import { useThemeStore } from "../stores/theme";
 import { reportError } from "../utils/diagnostics";
 import { AppRouter } from "./router";
@@ -25,29 +26,30 @@ dayjs.locale(isEnglish ? "en" : "zh-cn");
 const FONT_FAMILY =
   '"IBM Plex Sans", Inter, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif';
 
-const queryClient = new QueryClient({
-  mutationCache: new MutationCache({
-    // Runs after the form's onError, so custom context is kept and each failure is shown once.
-    onSettled: (_data, error) => {
-      if (error) reportError(error);
+const createQueryClient = () =>
+  new QueryClient({
+    mutationCache: new MutationCache({
+      // Runs after the form's onError, so custom context is kept and each failure is shown once.
+      onSettled: (_data, error) => {
+        if (error) reportError(error);
+      },
+    }),
+    queryCache: new QueryCache({
+      onError: (error) => reportError(error),
+    }),
+    defaultOptions: {
+      queries: {
+        retry: (count, error) =>
+          count < 1 &&
+          !(
+            error instanceof ApiRequestError &&
+            error.status &&
+            error.status < 500
+          ),
+        refetchOnWindowFocus: false,
+      },
     },
-  }),
-  queryCache: new QueryCache({
-    onError: (error) => reportError(error),
-  }),
-  defaultOptions: {
-    queries: {
-      retry: (count, error) =>
-        count < 1 &&
-        !(
-          error instanceof ApiRequestError &&
-          error.status &&
-          error.status < 500
-        ),
-      refetchOnWindowFocus: false,
-    },
-  },
-});
+  });
 
 const lightTheme: ThemeConfig = {
   algorithm: theme.defaultAlgorithm,
@@ -161,6 +163,19 @@ const darkTheme: ThemeConfig = {
 };
 
 export function App() {
+  const identity = useAuthStore((s) =>
+    [s.user?.pid, s.tenant?.id, s.currentDepartment?.id].join("/"),
+  );
+  // Keep navigation alive when sign-in replaces the account's query cache.
+  return (
+    <BrowserRouter>
+      <SessionApp key={identity} />
+    </BrowserRouter>
+  );
+}
+
+function SessionApp() {
+  const [queryClient] = useState(createQueryClient);
   const resolvedTheme = useThemeStore((state) => state.resolved);
   const themeConfig = resolvedTheme === "dark" ? darkTheme : lightTheme;
   // Static message / Modal.confirm calls render outside this tree.
@@ -176,11 +191,9 @@ export function App() {
   return (
     <ConfigProvider locale={isEnglish ? enUS : zhCN} theme={themeConfig}>
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
-          <ErrorBoundary>
-            <AppRouter />
-          </ErrorBoundary>
-        </BrowserRouter>
+        <ErrorBoundary>
+          <AppRouter />
+        </ErrorBoundary>
         <ReauthHost />
         <DiagnosticHost />
       </QueryClientProvider>

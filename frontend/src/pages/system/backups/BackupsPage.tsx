@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   CloudUploadOutlined,
   DatabaseOutlined,
@@ -20,6 +21,7 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import {
   type BackupRecord,
   createBackup,
@@ -29,13 +31,19 @@ import {
   fetchBackupRestores,
   fetchBackups,
 } from "../../../api/admin/backups";
-import { fetchDbConnections } from "../../../api/admin/dbManager";
 import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
+import { useAuthStore } from "../../../stores/auth";
+import {
+  connectionLabel,
+  useBackupSource,
+  useDatabaseSources,
+} from "../settings/databaseSources";
 
 import { BackupRestoreDialog } from "./BackupRestoreDialog";
 
@@ -58,7 +66,7 @@ function formatDeliveryStatus(value?: string | null) {
 }
 
 export function BackupsPage() {
-  const [page, setPage] = useState(1);
+  const { page, pageSize, onChange: changePage } = useServerPagination();
   const [detail, setDetail] = useState<BackupRecord | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<BackupRecord | null>(null);
   const [deliveryBackup, setDeliveryBackup] = useState<BackupRecord | null>(
@@ -66,25 +74,32 @@ export function BackupsPage() {
   );
   const [deliveryTargets, setDeliveryTargets] = useState<string[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
-  const [createConnectionId, setCreateConnectionId] = useState<number>();
+  const [selection, setSelection] = useState<number | "project">();
   const [createDeliveryTargets, setCreateDeliveryTargets] = useState("");
   const [createSelectedTargets, setCreateSelectedTargets] = useState<string[]>(
     [],
   );
   const queryClient = useQueryClient();
 
-  const connectionsQuery = useQuery({
-    queryKey: ["db-connections"],
-    queryFn: fetchDbConnections,
-  });
+  const canListConnections = useAuthStore((s) =>
+    s.hasPermission("system:database:list"),
+  );
+  const connectionsQuery = useDatabaseSources();
+  const preference = useBackupSource();
+  const choice =
+    selection ?? preference.data?.value?.connection_id ?? "project";
+  const createConnectionId = choice === "project" ? undefined : choice;
+  const missingSource =
+    typeof choice === "number" &&
+    !connectionsQuery.data?.some((c) => c.id === choice);
   const destinationsQuery = useQuery({
     queryKey: ["backup-destinations"],
     queryFn: fetchBackupDestinations,
   });
 
-  const backupsQuery = useQuery({
-    queryKey: ["admin-backups", page],
-    queryFn: () => fetchBackups({ page, page_size: 10 }),
+  const backupsQuery = useTableQuery(["admin-backups"], fetchBackups, {
+    page,
+    page_size: pageSize,
   });
   const restoresQuery = useQuery({
     queryKey: ["admin-backup-restores", detail?.id],
@@ -241,7 +256,7 @@ export function BackupsPage() {
               primary: true,
               permission: "system:backup:create",
               onClick: () => {
-                setCreateConnectionId(undefined);
+                setSelection(undefined);
                 setCreateDeliveryTargets("");
                 setCreateSelectedTargets([]);
                 setCreateOpen(true);
@@ -253,12 +268,14 @@ export function BackupsPage() {
     >
       <DataTable<BackupRecord>
         columns={columns}
+        pageSource={backupsQuery.pageSource}
         dataSource={backupsQuery.data?.items ?? []}
         loading={backupsQuery.isLoading || createMutation.isPending}
         pagination={{
           current: page,
+          pageSize,
           total: backupsQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
       <Modal
@@ -266,6 +283,10 @@ export function BackupsPage() {
         open={createOpen}
         okText={t("立即备份")}
         confirmLoading={createMutation.isPending}
+        okButtonProps={{
+          disabled:
+            missingSource || (selection === undefined && !preference.isSuccess),
+        }}
         onCancel={() => setCreateOpen(false)}
         onOk={() => {
           createMutation.mutate(
@@ -292,36 +313,58 @@ export function BackupsPage() {
         }}
       >
         <Form layout="vertical">
-          <Form.Item label={t("备份数据库")}>
+          <Form.Item
+            label={t("备份数据库")}
+            extra={
+              canListConnections && (
+                <Link to="/admin/system/settings?tab=connections">
+                  {t("管理数据库连接")}
+                </Link>
+              )
+            }
+          >
             <Select
-              allowClear
-              value={createConnectionId}
-              loading={connectionsQuery.isLoading}
-              placeholder={t("当前项目数据库（默认）")}
-              options={(connectionsQuery.data ?? [])
-                .filter((connection) => connection.db_type === "postgres")
-                .map((connection) => ({
+              value={createConnectionId ?? "project"}
+              loading={connectionsQuery.isFetching}
+              options={[
+                { value: "project", label: t("当前项目数据库（默认）") },
+                ...(connectionsQuery.data ?? []).map((connection) => ({
                   value: connection.id,
-                  label: `${connection.name} (${connection.db_type})`,
-                }))}
-              onChange={(value: number | undefined) =>
-                setCreateConnectionId(value)
-              }
+                  label: connectionLabel(connection),
+                })),
+                ...(missingSource
+                  ? [
+                      {
+                        value: choice,
+                        label: t("已保存的备份连接不可用"),
+                        disabled: true,
+                      },
+                    ]
+                  : []),
+              ]}
+              onChange={(value: number | "project") => setSelection(value)}
             />
           </Form.Item>
-          <Alert
-            type="info"
-            showIcon
-            message={t(
-              "留空时备份当前项目数据库；选择已保存的连接后，将按该连接执行 PostgreSQL 备份。",
+          {createConnectionId !== undefined &&
+            connectionsQuery.data?.some(
+              (connection) =>
+                connection.id === createConnectionId &&
+                !connection.database_name?.trim(),
+            ) && (
+              <Alert
+                type="warning"
+                showIcon
+                message={t(
+                  "此连接未指定库名，备份将使用 PostgreSQL 的连接默认库。可在数据库管理中填写要备份的数据库名称。",
+                )}
+              />
             )}
-          />
           <Form.Item label={t("推送目标")}>
             <Select
               mode="multiple"
               allowClear
               value={createSelectedTargets}
-              loading={destinationsQuery.isLoading}
+              loading={destinationsQuery.isFetching}
               placeholder={t("选择素材库或通知渠道")}
               options={targetOptions}
               optionFilterProp="label"
@@ -455,7 +498,7 @@ export function BackupsPage() {
               allowClear
               optionFilterProp="label"
               options={targetOptions}
-              loading={destinationsQuery.isLoading}
+              loading={destinationsQuery.isFetching}
               placeholder={t("留空沿用原推送目标")}
               value={deliveryTargets}
               onChange={setDeliveryTargets}

@@ -115,10 +115,15 @@ fn fixed_home_saves_personal_transactions_and_search_fits_its_anchor() {
     w.wait(|w| w.pos("410201-用户管理").is_some());
     w.click("设置常用交易");
     w.click("＋ 410101-运行概览");
+    for _ in 0..8 {
+        w.click("上移");
+    }
     w.click("保存");
     w.wait(|w| w.pos("410101-运行概览").is_some() && w.pos("保存").is_none());
     drop(w);
     let mut w = Window::login(&path);
+    w.wait(|w| w.pos("410101-运行概览").is_some());
+    assert!(w.pos("410101-运行概览").unwrap().x < w.pos("410201-用户管理").unwrap().x);
     w.click("410101-运行概览");
     assert_eq!(w.app.active, Some(0));
     assert!(w.pos("设置常用交易").is_none());

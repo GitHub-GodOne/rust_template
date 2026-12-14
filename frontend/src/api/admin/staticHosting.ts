@@ -11,6 +11,9 @@ export type StaticSiteRecord = {
   key: string;
   name: string;
   url_path: string;
+  local_port?: number | null;
+  local_url_path?: string;
+  local_listener_error?: string;
   local_root: string;
   index_file: string;
   spa_fallback: boolean;
@@ -32,6 +35,8 @@ export type SaveStaticSiteParams = {
   key: string;
   name: string;
   url_path: string;
+  local_port?: number | null;
+  local_url_path?: string;
   local_root: string;
   index_file?: string;
   spa_fallback?: boolean;

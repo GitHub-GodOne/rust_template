@@ -262,10 +262,15 @@ pub async fn list_events(
     State(ctx): State<AppContext>,
     Query(params): Query<RateLimitEventQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:monitor:view").await?;
+    let actor = authorize(&ctx, &auth, "system:monitor:view").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = rate_limit_events::Entity::find().order_by_desc(rate_limit_events::Column::Id);
+    let mut query = rate_limit_events::Entity::find()
+        .filter(
+            super::users_admin::attributed_scope(&ctx, &actor, rate_limit_events::Column::UserId)
+                .await?,
+        )
+        .order_by_desc(rate_limit_events::Column::Id);
 
     if let Some(rule_id) = params.rule_id {
         query = query.filter(rate_limit_events::Column::RuleId.eq(rule_id));

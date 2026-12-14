@@ -199,7 +199,7 @@ export function RemoteSessionsView({ switcher }: { switcher: ReactNode }) {
         rowKey={(record) => `${record.kind}:${record.id}`}
         columns={columns}
         dataSource={sessionsQuery.data ?? []}
-        loading={sessionsQuery.isLoading}
+        loading={sessionsQuery.isFetching}
         pagination={false}
       />
     </CrudPage>

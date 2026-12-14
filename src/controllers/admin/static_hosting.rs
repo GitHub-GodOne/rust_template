@@ -2,6 +2,7 @@
 
 use std::{fs, path::Path as FsPath};
 
+use crate::services::static_listeners;
 use axum::extract::{multipart::Field, Multipart};
 use loco_rs::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,14 @@ pub struct SaveStaticSiteParams {
     pub key: String,
     pub name: String,
     pub url_path: String,
+    /// Omit to preserve the saved port. Send null to turn off the local listener.
+    #[serde(
+        default,
+        deserialize_with = "port_change",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub local_port: Option<Option<u16>>,
+    pub local_url_path: Option<String>,
     pub local_root: String,
     pub index_file: Option<String>,
     pub spa_fallback: Option<bool>,
@@ -85,6 +94,12 @@ pub struct StaticBrowserRecord {
     pub files: Vec<StaticFileRecord>,
 }
 
+fn port_change<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<Option<u16>>, D::Error> {
+    Option::<u16>::deserialize(input).map(Some)
+}
+
 impl SaveStaticSiteParams {
     fn into_config(self, existing: Option<&StaticSiteConfig>) -> ApiResult<StaticSiteConfig> {
         let access_rules = match self.access_rules {
@@ -97,6 +112,14 @@ impl SaveStaticSiteParams {
             key: self.key,
             name: self.name,
             url_path: self.url_path,
+            local_port: self
+                .local_port
+                .unwrap_or_else(|| existing.and_then(|site| site.local_port)),
+            local_url_path: self
+                .local_url_path
+                .or_else(|| existing.map(|site| site.local_url_path.clone()))
+                .unwrap_or_else(|| "/".into()),
+            local_listener_error: None,
             local_root: self.local_root,
             index_file: self.index_file.unwrap_or_else(|| "index.html".to_string()),
             spa_fallback: self.spa_fallback.unwrap_or(false),
@@ -156,7 +179,15 @@ fn resolve_access_rules(
 #[debug_handler]
 pub async fn list(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiResult<Response> {
     authorize(&ctx, &auth, "system:static_host:list").await?;
-    let sites = load_sites(&ctx).await?;
+    let listeners = static_listeners::lock(&ctx).await?;
+    let mut sites = load_sites(&ctx).await?;
+    for site in &mut sites {
+        if site.enabled {
+            site.local_listener_error = site
+                .local_port
+                .and_then(|port| listeners.error(port).cloned());
+        }
+    }
     Ok(responses::ok(
         sites.into_iter().map(redact_site).collect::<Vec<_>>(),
     ))
@@ -178,6 +209,7 @@ pub async fn create(
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:static_host:create").await?;
     let site = normalize_site(params.into_config(None)?)?;
+    let mut listeners = static_listeners::lock(&ctx).await?;
     let mut sites = load_sites(&ctx).await?;
     if sites.iter().any(|existing| existing.key == site.key) {
         return Err(ApiError::bad_request("站点标识已存在"));
@@ -190,7 +222,8 @@ pub async fn create(
     }
     prepare_site_root(&site)?;
     sites.push(site.clone());
-    save_sites(&ctx, sites, user.id).await?;
+    save_sites(&ctx, &mut listeners, sites, user.id, &site.key).await?;
+    drop(listeners);
     record_static_log(
         &ctx,
         &user,
@@ -219,6 +252,7 @@ pub async fn update(
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:static_host:update").await?;
     let key = key.trim().to_ascii_lowercase();
+    let mut listeners = static_listeners::lock(&ctx).await?;
     let mut sites = load_sites(&ctx).await?;
     let index = sites
         .iter()
@@ -236,7 +270,8 @@ pub async fn update(
     }
     prepare_site_root(&site)?;
     sites[index] = site.clone();
-    save_sites(&ctx, sites, user.id).await?;
+    save_sites(&ctx, &mut listeners, sites, user.id, &site.key).await?;
+    drop(listeners);
     record_static_log(
         &ctx,
         &user,
@@ -267,12 +302,14 @@ pub async fn delete_site(
     Path(key): Path<String>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:static_host:delete").await?;
+    let mut listeners = static_listeners::lock(&ctx).await?;
     let mut sites = load_sites(&ctx).await?;
     let Some(removed) = sites.iter().find(|site| site.key == key).cloned() else {
         return Err(ApiError::bad_request("静态托管站点不存在"));
     };
     sites.retain(|site| site.key != key);
-    save_sites(&ctx, sites, user.id).await?;
+    save_sites(&ctx, &mut listeners, sites, user.id, &key).await?;
+    drop(listeners);
     crate::services::recycle_bin::record(
         &ctx.db,
         crate::services::recycle_bin::Deletion::new(
@@ -532,6 +569,7 @@ pub(crate) async fn restore_site(
 ) -> ApiResult<()> {
     let site: StaticSiteConfig = serde_json::from_value(item)
         .map_err(|_| ApiError::bad_request("回收站中的站点配置无法识别"))?;
+    let mut listeners = static_listeners::lock(ctx).await?;
     let mut sites = load_sites(ctx).await?;
     if sites
         .iter()
@@ -542,8 +580,11 @@ pub(crate) async fn restore_site(
             site.url_path
         )));
     }
+    let key = site.key.clone();
     sites.push(site);
-    save_sites(ctx, sites, user.id).await.map(|_| ())
+    save_sites(ctx, &mut listeners, sites, user.id, &key)
+        .await
+        .map(|_| ())
 }
 
 async fn find_site(ctx: &AppContext, key: &str) -> ApiResult<StaticSiteConfig> {

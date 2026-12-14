@@ -7,14 +7,12 @@ import { Button, Empty, Input, Modal, Typography } from "antd";
 import type { InputRef } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { defaultAdminMenus, mergeMenuItems } from "../app/menu";
+import { useMenuDestinations } from "./useMenuDestinations";
 import { t } from "../i18n";
-import { useAuthStore } from "../stores/auth";
 import { renderMenuIcon } from "./icons";
 
 import {
   type MenuDestination,
-  collectMenuDestinations,
   normalizeSearchText,
 } from "../app/menuDestinations";
 
@@ -25,42 +23,12 @@ export function MenuCommandPalette({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const codes = useAuthStore((state) => state.transactionCodes);
-  const menus = useAuthStore((state) => state.menus);
-  const roles = useAuthStore((state) => state.roles);
-  const permissions = useAuthStore((state) => state.permissions);
   const navigate = useNavigate();
   const location = useLocation();
   const inputRef = useRef<InputRef>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const visibleMenus = useMemo(
-    () =>
-      menus.length > 0
-        ? mergeMenuItems(menus, defaultAdminMenus)
-        : defaultAdminMenus,
-    [menus],
-  );
-  const hasPermission = useCallback(
-    (permission?: string) =>
-      !permission ||
-      roles.some((role) => role.code === "super_admin") ||
-      permissions.includes(permission),
-    [permissions, roles],
-  );
-  const destinations = useMemo(() => {
-    const entries = collectMenuDestinations(visibleMenus, hasPermission, codes);
-    if (!entries.some((item) => item.path === "/admin/profile")) {
-      entries.push(
-        ...collectMenuDestinations(
-          [{ key: "profile", path: "/admin/profile", label: t("个人中心") }],
-          hasPermission,
-          codes,
-        ),
-      );
-    }
-    return entries;
-  }, [hasPermission, visibleMenus, codes]);
+  const destinations = useMenuDestinations();
   const normalizedQuery = normalizeSearchText(query);
   const filteredDestinations = useMemo(
     () =>
@@ -71,18 +39,6 @@ export function MenuCommandPalette({
         : destinations,
     [destinations, normalizedQuery],
   );
-
-  useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        onOpenChange(true);
-      }
-    };
-
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [onOpenChange]);
 
   useEffect(() => {
     if (!open) {

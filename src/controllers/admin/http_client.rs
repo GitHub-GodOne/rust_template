@@ -236,11 +236,12 @@ pub async fn list_requests(
     State(ctx): State<AppContext>,
     Query(params): Query<HttpRequestQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:http_client:request:list").await?;
+    let actor = authorize(&ctx, &auth, "system:http_client:request:list").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query =
-        http_request_presets::Entity::find().order_by_desc(http_request_presets::Column::UpdatedAt);
+    let mut query = http_request_presets::Entity::find()
+        .filter(http_request_presets::Column::CreatedBy.eq(actor.id))
+        .order_by_desc(http_request_presets::Column::UpdatedAt);
     if let Some(keyword) = params
         .keyword
         .as_deref()
@@ -309,9 +310,9 @@ pub async fn get_request(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:http_client:request:list").await?;
+    let actor = authorize(&ctx, &auth, "system:http_client:request:list").await?;
     Ok(responses::ok(HttpRequestPresetRecord::from(
-        find_preset(&ctx, id).await?,
+        find_preset(&ctx, id, actor.id).await?,
     )))
 }
 
@@ -325,7 +326,7 @@ pub async fn update_request(
     let actor = authorize(&ctx, &auth, "system:http_client:request:update").await?;
     ensure_preset_code_unique(&ctx, &params.code, Some(id)).await?;
     let draft = normalize_preset(&params)?;
-    let preset = find_preset(&ctx, id).await?;
+    let preset = find_preset(&ctx, id, actor.id).await?;
     let mut active = preset.into_active_model();
     active.name = Set(params.name.trim().to_string());
     active.code = Set(params.code.trim().to_string());
@@ -352,7 +353,7 @@ pub async fn delete_request(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:http_client:request:delete").await?;
-    let preset = find_preset(&ctx, id).await?;
+    let preset = find_preset(&ctx, id, actor.id).await?;
     crate::services::recycle_bin::delete_row(
         &ctx.db,
         crate::services::recycle_bin::Deletion::new("http_requests", id, &preset.name, &actor),
@@ -371,7 +372,7 @@ pub async fn send_request(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:http_client:request:send").await?;
-    let preset = find_preset(&ctx, id).await?;
+    let preset = find_preset(&ctx, id, actor.id).await?;
     if !preset.enabled {
         return Err(ApiError::bad_request("request preset is disabled"));
     }
@@ -405,11 +406,12 @@ pub async fn list_runs(
     State(ctx): State<AppContext>,
     Query(params): Query<HttpRequestRunQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:http_client:run:list").await?;
+    let actor = authorize(&ctx, &auth, "system:http_client:run:list").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query =
-        http_request_runs::Entity::find().order_by_desc(http_request_runs::Column::CreatedAt);
+    let mut query = http_request_runs::Entity::find()
+        .filter(http_request_runs::Column::CreatedBy.eq(actor.id))
+        .order_by_desc(http_request_runs::Column::CreatedAt);
     if let Some(preset_id) = params.preset_id {
         query = query.filter(http_request_runs::Column::PresetId.eq(preset_id));
     }
@@ -453,9 +455,9 @@ pub async fn get_run(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:http_client:run:list").await?;
+    let actor = authorize(&ctx, &auth, "system:http_client:run:list").await?;
     Ok(responses::ok(HttpRequestRunRecord::from(
-        find_run(&ctx, id).await?,
+        find_run(&ctx, id, actor.id).await?,
     )))
 }
 
@@ -465,8 +467,8 @@ pub async fn download_run_result(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:http_client:run:download").await?;
-    let run = find_run(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:http_client:run:download").await?;
+    let run = find_run(&ctx, id, actor.id).await?;
     let storage_path = run
         .response_storage_path
         .as_deref()
@@ -588,15 +590,21 @@ async fn ensure_preset_code_unique(
     Ok(())
 }
 
-async fn find_preset(ctx: &AppContext, id: i32) -> ApiResult<http_request_presets::Model> {
+async fn find_preset(
+    ctx: &AppContext,
+    id: i32,
+    owner: i32,
+) -> ApiResult<http_request_presets::Model> {
     http_request_presets::Entity::find_by_id(id)
+        .filter(http_request_presets::Column::CreatedBy.eq(owner))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("request preset not found"))
 }
 
-async fn find_run(ctx: &AppContext, id: i32) -> ApiResult<http_request_runs::Model> {
+async fn find_run(ctx: &AppContext, id: i32, owner: i32) -> ApiResult<http_request_runs::Model> {
     http_request_runs::Entity::find_by_id(id)
+        .filter(http_request_runs::Column::CreatedBy.eq(owner))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("request run not found"))

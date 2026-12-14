@@ -1,14 +1,14 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Alert, Button, Input, Select, Space, Tag, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useState } from "react";
 import {
   type BlogComment,
   type BlogCommentState,
-  fetchBlogComments,
-  reviewBlogComment,
+  contentApi,
 } from "../../../api/admin/content";
 import { DataTable } from "../../../components/admin/DataTable";
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import { locale, t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 
@@ -17,9 +17,10 @@ const states = {
   approved: { label: t("已批准"), color: "green" },
   rejected: { label: t("已拒绝"), color: "red" },
 };
-const commentsKey = ["admin-blog-comments"];
 
-export function BlogCommentsTab() {
+export function BlogCommentsTab({ siteId }: { siteId: number }) {
+  const { fetchBlogComments, reviewBlogComment } = contentApi(siteId);
+  const commentsKey = ["admin-blog-comments", siteId];
   const cache = useQueryClient();
   const canReview = useAuthStore((auth) =>
     auth.hasPermission("system:content_article:publish"),
@@ -34,10 +35,7 @@ export function BlogCommentsTab() {
     state,
     keyword: keyword || undefined,
   };
-  const comments = useQuery({
-    queryKey: [...commentsKey, params],
-    queryFn: () => fetchBlogComments(params),
-  });
+  const comments = useTableQuery(commentsKey, fetchBlogComments, params);
   const review = useMutation({
     mutationFn: reviewBlogComment,
     onSuccess: (_, { state: decision }) => {
@@ -157,6 +155,7 @@ export function BlogCommentsTab() {
       ) : (
         <DataTable<BlogComment>
           columns={columns}
+          pageSource={comments.pageSource}
           dataSource={comments.data?.items ?? []}
           scroll={{ x: 1080 }}
           loading={comments.isFetching}

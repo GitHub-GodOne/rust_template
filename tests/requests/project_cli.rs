@@ -5,13 +5,19 @@ use std::{
 
 use gpt_images::{
     app::App,
-    models::_entities::{project_cli_run_logs, project_cli_runs, role_permissions, user_roles},
+    models::_entities::{project_cli_runs, role_permissions, user_roles},
     responses::ApiResponse,
-    services::project_cli::{self, ProcessSpec, ProjectCliRunStatus},
     views::auth::LoginResponse,
 };
+#[cfg(unix)]
+use gpt_images::{
+    models::_entities::project_cli_run_logs,
+    services::project_cli::{self, ProcessSpec},
+};
 use loco_rs::{testing::prelude::*, TestServer};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use sea_orm::{ActiveModelTrait, Set};
+#[cfg(unix)]
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::{json, Value};
 use serial_test::serial;
 
@@ -256,6 +262,7 @@ async fn viewing_project_commands_does_not_allow_running_them() {
     .await;
 }
 
+#[cfg(unix)]
 fn shell(script: &str) -> ProcessSpec {
     ProcessSpec {
         path: vec!["test".into()],
@@ -361,12 +368,10 @@ async fn runs_interrupted_by_a_restart_are_marked_failed() {
         assert_eq!(item["status"], "failed");
         assert!(item["error"].as_str().unwrap().contains("服务重启"));
         assert_eq!(
-            project_cli::run_detail(&ctx.db, orphan.id, 0)
+            get_json(&request, &token, &format!("{RUNS_PATH}/{}", orphan.id))
                 .await
-                .unwrap()
-                .run
-                .status,
-            ProjectCliRunStatus::Failed
+                .1["data"]["run"]["status"],
+            "failed"
         );
     })
     .await;

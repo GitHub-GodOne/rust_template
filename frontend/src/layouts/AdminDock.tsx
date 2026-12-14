@@ -16,6 +16,7 @@ import { t } from "../i18n";
 import { useAuthStore } from "../stores/auth";
 import { useDockStore } from "../stores/dock";
 import { useUiStore } from "../stores/ui";
+import { useShortcut } from "./shortcuts/ShortcutProvider";
 import { DockBar, resolveDockItems } from "./dock/DockBar";
 import {
   DOCK_PAGE_MODE_LABELS,
@@ -136,6 +137,18 @@ export function AdminDock() {
     window.clearTimeout(hideTimer.current);
     setRevealed(false);
   }, [autoHide, location.pathname]);
+
+  useShortcut("dock", () => {
+    window.clearTimeout(hideTimer.current);
+    if (!visible) {
+      toggleVisible();
+      setRevealed(true);
+    } else if (autoHide) {
+      setRevealed(current => !current);
+    } else {
+      toggleVisible();
+    }
+  }, config.enabled && pageMode !== "hide");
 
   if (!config.enabled || pageMode === "hide") {
     return null;

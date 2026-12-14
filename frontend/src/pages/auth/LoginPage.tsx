@@ -11,7 +11,7 @@ import {
 import { ApiRequestError } from "../../api/client";
 import { Form } from "../../components/Form";
 import { LanguageSwitch } from "../../components/LanguageSwitch";
-import { t } from "../../i18n";
+import { browserLocale, clearGuestChoice, guestChoice, locale, t } from "../../i18n";
 import { ThemeSwitch } from "../../layouts/ThemeSwitch";
 import { useAuthStore } from "../../stores/auth";
 import { diagnostics, reportError } from "../../utils/diagnostics";
@@ -31,6 +31,9 @@ type LocationState = {
 };
 
 export function LoginPage() {
+  useEffect(() => {
+    if (!useAuthStore.getState().accessToken && (guestChoice() ?? browserLocale()) !== locale) window.location.reload();
+  }, []);
   const [loading, setLoading] = useState(false);
   const [loginError, setLoginError] = useState<string>();
   const [captcha, setCaptcha] = useState<CaptchaChallenge | null>(null);
@@ -68,11 +71,13 @@ export function LoginPage() {
     setLoginError(undefined);
     try {
       const result = await login({
+        locale: guestChoice(),
         email: values.email,
         password: values.password,
         captcha_id: captcha?.captcha_id,
         captcha_code: values.captcha_code,
       });
+      clearGuestChoice();
       signIn({
         token: result.token,
         refreshToken: result.refresh_token,

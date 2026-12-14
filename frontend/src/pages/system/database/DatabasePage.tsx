@@ -1,4 +1,3 @@
-import { reportError } from "../../../utils/diagnostics";
 import {
   ApiOutlined,
   CodeOutlined,
@@ -62,6 +61,7 @@ import {
 } from "../../../api/admin/dbManager";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
+import { reportError } from "../../../utils/diagnostics";
 import { ConnectionModal } from "./ConnectionModal";
 import { QueryEditor } from "./QueryEditor";
 import { DdlView, StructureView } from "./StructureView";
@@ -239,8 +239,9 @@ export function DatabasePage() {
     return () => window.removeEventListener("resize", measure);
   }, []);
 
+  const userId = useAuthStore((state) => state.user?.pid);
   const connectionsQuery = useQuery({
-    queryKey: ["db-connections"],
+    queryKey: ["db-connections", userId],
     queryFn: fetchDbConnections,
   });
   const savedQueriesQuery = useQuery({
@@ -525,7 +526,9 @@ export function DatabasePage() {
       format,
     )
       .then((count) => message.success(t("已导出 {0} 行", count)))
-      .catch((error: Error) => reportError(error.message || t("导出失败"), error))
+      .catch((error: Error) =>
+        reportError(error.message || t("导出失败"), error),
+      )
       .finally(hide);
   };
 

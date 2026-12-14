@@ -93,6 +93,9 @@ database:
   dangerously_recreate: false
 
 settings:
+  # Approved sender for template mail. Defaults to the SMTP login when it is an email address.
+  mail_provider: '{{ get_env(name="MAIL_PROVIDER", default="smtp") }}'
+  mail_from: '{{ get_env(name="MAIL_FROM", default="") }}'
   blog:
     enabled: true
     mode: integrated

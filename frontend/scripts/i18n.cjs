@@ -410,7 +410,7 @@ function fixtureKeys() {
   read("tenants.yaml", "name");
   read("departments.yaml", "name");
   // Theme metadata is served by the admin API from the public blog manifest.
-  const themes = JSON.parse(fs.readFileSync(path.resolve(root, "../blog/themes.json"), "utf8"));
+  const themes = JSON.parse(fs.readFileSync(path.resolve(root, "../src/journal/themes.json"), "utf8"));
   for (const { name, description } of themes) {
     for (const text of [name, description]) if (HAN.test(text)) keys.push(text);
   }

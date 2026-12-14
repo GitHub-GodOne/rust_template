@@ -1,3 +1,4 @@
+import type { ExportFormat } from "../../utils/tableExport/workbook";
 import { type ApiResponse, unwrap } from "../auth";
 import { apiClient } from "../client";
 import { downloadCsv } from "../download";
@@ -135,10 +136,14 @@ export async function unlockUser(id: number) {
   return unwrap(response.data);
 }
 
-export function exportUsers(filters: UserFilters) {
+export function exportUsers(
+  filters: UserFilters,
+  format: ExportFormat = "csv",
+) {
   return downloadCsv(
     "/admin/users/export",
     { keyword: filters.keyword, status: filters.status },
     "users.csv",
+    format,
   );
 }

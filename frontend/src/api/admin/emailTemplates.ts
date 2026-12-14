@@ -83,9 +83,21 @@ export async function previewEmailTemplate(id: number, locals: unknown) {
   return unwrap(response.data);
 }
 
+export type MailProvider = "smtp" | "resend";
+export type TemplateSendParams = {
+  to: string;
+  locals: unknown;
+  provider?: MailProvider;
+};
+type DeliveryReceipt = { provider: MailProvider; message_id?: string };
+
 export async function testSendEmailTemplate(
   id: number,
-  payload: { to: string; locals: unknown },
+  payload: TemplateSendParams,
 ) {
-  await apiClient.post(`/admin/email-templates/${id}/test-send`, payload);
+  const response = await apiClient.post<ApiResponse<DeliveryReceipt>>(
+    "/admin/email-templates/" + id + "/test-send",
+    payload,
+  );
+  return unwrap(response.data);
 }

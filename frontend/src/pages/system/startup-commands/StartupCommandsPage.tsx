@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   DeleteOutlined,
   EditOutlined,
@@ -5,7 +6,7 @@ import {
   PlayCircleOutlined,
   PlusOutlined,
 } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Alert,
   Input,
@@ -71,15 +72,17 @@ export function StartupCommandsPage() {
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm<StartupCommandForm>();
   const queryClient = useQueryClient();
-  const tasksQuery = useQuery({
-    queryKey: ["admin-startup-commands"],
-    queryFn: () =>
-      fetchScheduledTasks({
-        page: 1,
-        page_size: 100,
-        task_type: "startup_command",
-      }),
-  });
+  const tasksQuery = useTableQuery(
+    ["admin-startup-commands"],
+    fetchScheduledTasks,
+    {
+      page: 1,
+      page_size: 100,
+      task_type: "startup_command",
+    },
+    {},
+    ["task_type"],
+  );
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["admin-startup-commands"] });
@@ -259,8 +262,9 @@ export function StartupCommandsPage() {
       />
       <DataTable<ScheduledTaskRecord>
         columns={columns}
+        pageSource={tasksQuery.pageSource}
         dataSource={tasksQuery.data?.items ?? []}
-        loading={tasksQuery.isLoading}
+        loading={tasksQuery.isFetching}
         scroll={{ x: 1500 }}
         pagination={false}
       />

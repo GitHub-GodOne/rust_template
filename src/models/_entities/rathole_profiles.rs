@@ -1,6 +1,23 @@
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sea_orm::FromJsonQueryResult,
+    utoipa::ToSchema,
+)]
+pub struct ProfileConfig {
+    pub name: String,
+    pub mode: String,
+    pub config_toml: String,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize)]
 #[sea_orm(table_name = "rathole_profiles")]
 pub struct Model {
@@ -14,6 +31,9 @@ pub struct Model {
     pub enabled: bool,
     pub status: String,
     pub last_error: Option<String>,
+    pub activate_at: Option<DateTimeWithTimeZone>,
+    #[sea_orm(column_type = "JsonBinary", nullable)]
+    pub pending_config: Option<ProfileConfig>,
     pub last_started_at: Option<DateTimeWithTimeZone>,
     pub last_stopped_at: Option<DateTimeWithTimeZone>,
     pub created_by: Option<i32>,

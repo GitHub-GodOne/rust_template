@@ -9,6 +9,50 @@ use super::prepare_data;
 static LOGIN_IP_COUNTER: AtomicUsize = AtomicUsize::new(10);
 const PATH: &str = "/api/user/preferences/dock";
 
+#[tokio::test]
+#[serial]
+async fn settings_workspace_backup_source_and_cloudflare_credentials() {
+    use gpt_images::services::{certificates, cloudflare_ddns};
+    use sea_orm::{ConnectionTrait, DbBackend, Statement};
+    use serde_json::{json, Value};
+    request::<App, _, _>(|request, ctx| async move {
+        seed::<App>(&ctx).await.unwrap();
+        let token = admin_token(&request).await;
+        let (key, value) = prepare_data::auth_header(&token);
+        let id = ctx.db.query_one(Statement::from_string(DbBackend::Postgres,
+            "INSERT INTO db_connections(name,db_type,read_only,sort_order,user_id,database_name)
+             SELECT 'Named backup source','postgres',false,0,id,'business' FROM users WHERE email='admin@example.com' RETURNING id"))
+            .await.unwrap().unwrap().try_get::<i32>("","id").unwrap();
+        let source = "/api/user/preferences/backup_source";
+        let body = json!({"value":{"connection_id":id}});
+        request.put(source).add_header(key.clone(),value.clone()).json(&body).await.assert_status_ok();
+        let saved=request.get(source).add_header(key.clone(),value.clone()).await.json::<Value>();
+        assert_eq!(saved["data"]["value"],body["value"]);
+        let other = prepare_data::init_user_login(&request,&ctx).await;
+        let (other_key,other_value)=prepare_data::auth_header(&other.token);
+        request.put(source).add_header(other_key,other_value).json(&body).await.assert_status_bad_request();
+        request.delete(source).add_header(key,value).await.assert_status_ok();
+
+        let mut config=serde_json::to_value(cloudflare_ddns::load_config(&ctx.db).await.unwrap()).unwrap();
+        config["enabled"]=json!(false);
+        config["api_token"]=json!("local-fixture-token");
+        config["api_base"]=json!("https://shared.example.invalid/v4");
+        let params=serde_json::from_value(config).unwrap();
+        cloudflare_ddns::save_config(&ctx.db,3,params).await.unwrap();
+        let mut certificate=certificates::CertificateSettings {
+            cloudflare_api_token:"dedicated-fixture".into(),
+            cloudflare_api_base:"https://dedicated.example.invalid/v4".into(),
+            ..Default::default()
+        };
+        let dedicated=certificates::cloudflare_credentials(&ctx.db,&certificate).await.unwrap();
+        assert_eq!(dedicated.api_token,"dedicated-fixture");
+        certificate.cloudflare_api_token.clear();
+        let shared=certificates::cloudflare_credentials(&ctx.db,&certificate).await.unwrap();
+        assert_eq!(shared.api_token,"local-fixture-token");
+        assert_eq!(shared.api_base,"https://shared.example.invalid/v4");
+    }).await;
+}
+
 async fn admin_token(request: &TestServer) -> String {
     let ip_suffix = LOGIN_IP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let response = request
@@ -101,6 +145,38 @@ async fn each_user_keeps_their_own_dock_preference() {
 
 #[tokio::test]
 #[serial]
+async fn keyboard_shortcuts_are_validated_and_isolated() {
+    use serde_json::{json, Value};
+    let path = "/api/user/preferences/keyboard_shortcuts";
+    request::<App, _, _>(|request, ctx| async move {
+        seed::<App>(&ctx).await.unwrap();
+        let token = admin_token(&request).await;
+        let (key, auth) = prepare_data::auth_header(&token);
+        let config = json!({"enabled": false, "bindings": {"chatList": "F8", "search": null}});
+        request
+            .put(path)
+            .add_header(key.clone(), auth.clone())
+            .json(&json!({"value":config}))
+            .await
+            .assert_status_ok();
+        request
+            .put(path)
+            .add_header(key.clone(), auth.clone())
+            .json(&json!({"value":{"enabled":"no","bindings":[]}}))
+            .await
+            .assert_status_bad_request();
+        let own: Value = request.get(path).add_header(key, auth).await.json();
+        assert_eq!(own["data"]["value"], config);
+        let other = prepare_data::init_user_login(&request, &ctx).await;
+        let (key, auth) = prepare_data::auth_header(&other.token);
+        let independent: Value = request.get(path).add_header(key, auth).await.json();
+        assert!(independent["data"]["value"].is_null());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[serial]
 async fn ssh_quick_commands_are_saved_per_user() {
     request::<App, _, _>(|request, ctx| async move {
         seed::<App>(&ctx).await.unwrap();
@@ -173,4 +249,58 @@ async fn home_transactions_are_isolated_and_lookup_respects_department_access() 
         assert_eq!(lookup["data"]["items"], list.json::<Value>()["data"]["items"]);
         assert_eq!(lookup["data"]["writeback"], json!([{"source":"id","target":"department_id"},{"source":"name","target":"department_name"}]));
     }).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn language_follows_the_account_across_sessions() {
+    use serde_json::{json, Value};
+    request::<App, _, _>(|request, ctx| async move {
+        seed::<App>(&ctx).await.unwrap();
+        let (key, token) = prepare_data::auth_header(&admin_token(&request).await);
+        let path = "/api/user/preferences/language";
+        let current = "/api/auth/current";
+        let initial: Value = request
+            .get(current)
+            .add_header(key.clone(), token.clone())
+            .await
+            .json();
+        assert!(initial["data"]["locale"].is_null());
+        request
+            .put(path)
+            .add_header(key.clone(), token.clone())
+            .json(&json!({"value":{"locale":"fr-FR"}}))
+            .await
+            .assert_status_bad_request();
+        request
+            .put(path)
+            .add_header(key.clone(), token.clone())
+            .json(&json!({"value":{"locale":"zh-CN"}}))
+            .await
+            .assert_status_ok();
+        // A fresh login with no explicit language must leave the account setting unchanged.
+        let (other_key, other_token) = prepare_data::auth_header(&admin_token(&request).await);
+        let next: Value = request
+            .get(current)
+            .add_header(other_key, other_token)
+            .await
+            .json();
+        assert_eq!(next["data"]["locale"], "zh-CN");
+        let other = prepare_data::init_user_login(&request, &ctx).await;
+        let (other_key, other_token) = prepare_data::auth_header(&other.token);
+        let separate: Value = request
+            .get(current)
+            .add_header(other_key, other_token)
+            .await
+            .json();
+        assert!(separate["data"]["locale"].is_null());
+        let login = request
+            .post("/api/auth/login")
+            .json(&json!({"email":"admin@example.com","password":"1234","locale":"en-US"}))
+            .await;
+        login.assert_status_ok();
+        let saved: Value = request.get(path).add_header(key, token).await.json();
+        assert_eq!(saved["data"]["value"], json!({"locale":"en-US"}));
+    })
+    .await;
 }

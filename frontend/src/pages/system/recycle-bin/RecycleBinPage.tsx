@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   ClearOutlined,
   DeleteOutlined,
@@ -31,13 +32,19 @@ import {
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t, tData } from "../../../i18n";
 
 const formatTime = (value?: string | null) =>
   value ? dayjs(value).format("YYYY-MM-DD HH:mm") : "-";
 
 export function RecycleBinPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination(20);
   const [resource, setResource] = useState<string>();
   const [keyword, setKeyword] = useState("");
   const [search, setSearch] = useState("");
@@ -47,15 +54,11 @@ export function RecycleBinPage() {
     queryKey: ["recycle-bin-summary"],
     queryFn: fetchRecycleSummary,
   });
-  const listQuery = useQuery({
-    queryKey: ["recycle-bin", page, resource, search],
-    queryFn: () =>
-      fetchRecycleBin({
-        page,
-        page_size: 20,
-        resource,
-        keyword: search || undefined,
-      }),
+  const listQuery = useTableQuery(["recycle-bin"], fetchRecycleBin, {
+    page,
+    page_size: pageSize,
+    resource,
+    keyword: search || undefined,
   });
   const refresh = () =>
     queryClient.invalidateQueries({ queryKey: ["recycle-bin"] });
@@ -252,13 +255,14 @@ export function RecycleBinPage() {
       <DataTable<RecycleEntryRecord>
         rowKey="id"
         columns={columns}
+        pageSource={listQuery.pageSource}
         dataSource={listQuery.data?.items ?? []}
-        loading={listQuery.isLoading}
+        loading={listQuery.isFetching}
         pagination={{
           current: page,
-          pageSize: 20,
+          pageSize,
           total,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
     </CrudPage>

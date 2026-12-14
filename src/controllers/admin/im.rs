@@ -53,7 +53,7 @@ const MESSAGE_TEXT: &str = "text";
 const MESSAGE_IMAGE: &str = "image";
 const MESSAGE_FILE: &str = "file";
 const MESSAGE_SYSTEM: &str = "system";
-const MAX_TEXT_CHARS: usize = 5000;
+use crate::models::system_settings::im_limit;
 const MAX_NAME_CHARS: usize = 60;
 const MAX_GROUP_MEMBERS: usize = 500;
 const MAX_CONTACTS: u64 = 500;
@@ -118,6 +118,7 @@ pub struct ConversationRecord {
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct ConversationDetailRecord {
+    pub max_message_chars: usize,
     #[serde(flatten)]
     pub conversation: ConversationRecord,
     pub members: Vec<MemberRecord>,
@@ -185,14 +186,14 @@ async fn contact_scope(ctx: &AppContext, me: &users::Model) -> ApiResult<Conditi
     let mut condition = Condition::all()
         .add(UserColumn::Status.eq(USER_ACTIVE))
         .add(UserColumn::Id.ne(me.id));
-    let tenant_id = match rbac::resolve_data_scope(&ctx.db, me).await? {
-        EffectiveDataScope::All => None,
-        EffectiveDataScope::Tenant { tenant_id }
-        | EffectiveDataScope::Department { tenant_id, .. } => Some(tenant_id),
-        EffectiveDataScope::SelfOnly { .. } | EffectiveDataScope::None => me.tenant_id,
-    };
-    if let Some(tenant_id) = tenant_id {
-        condition = condition.add(UserColumn::TenantId.eq(tenant_id));
+    if !matches!(
+        rbac::resolve_data_scope(&ctx.db, me).await?,
+        EffectiveDataScope::All
+    ) {
+        condition = match me.tenant_id {
+            Some(tenant_id) => condition.add(UserColumn::TenantId.eq(tenant_id)),
+            None => condition.add(UserColumn::Id.eq(me.id)), // excludes everyone after the self filter above
+        };
     }
     Ok(condition)
 }
@@ -382,6 +383,7 @@ async fn detail(
         })
         .collect();
     Ok(ConversationDetailRecord {
+        max_message_chars: im_limit(&ctx.db).await?,
         conversation: record,
         members,
     })
@@ -1018,8 +1020,11 @@ pub async fn send_text(
     if content.trim().is_empty() {
         return Err(ApiError::bad_request("消息内容不能为空"));
     }
-    if content.chars().count() > MAX_TEXT_CHARS {
-        return Err(ApiError::bad_request("消息不能超过 5000 个字符"));
+    let limit = im_limit(&ctx.db).await?;
+    if content.chars().count() > limit {
+        return Err(ApiError::bad_request(format!(
+            "消息不能超过 {limit} 个字符"
+        )));
     }
     let record = post_message(
         &ctx,

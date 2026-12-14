@@ -324,7 +324,7 @@ pub async fn cloudflare_credentials(
     }
     let ddns = cloudflare_ddns::load_settings(db).await?;
     Ok(CloudflareCredentials {
-        api_base: non_empty_or(&settings.cloudflare_api_base, &ddns.api_base),
+        api_base: ddns.api_base,
         auth_mode: ddns.auth_mode,
         api_token: ddns.api_token,
         api_email: ddns.api_email,

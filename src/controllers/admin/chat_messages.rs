@@ -5,8 +5,10 @@ use std::{
     path::{Component, Path as FsPath},
 };
 
+use crate::models::resource_visibility::{Access, Resource};
 use chrono::Local;
 use loco_rs::prelude::*;
+use sea_orm::TransactionTrait;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, IntoActiveModel, PaginatorTrait,
     QueryFilter, QueryOrder, Set,
@@ -130,10 +132,15 @@ pub async fn list(
     State(ctx): State<AppContext>,
     Query(params): Query<ChatMessageQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:chat:list").await?;
+    let actor = authorize(&ctx, &auth, "system:chat:list").await?;
     let page = params.page();
     let page_size = params.page_size();
-    let mut query = chat_messages::Entity::find().order_by_desc(chat_messages::Column::UpdatedAt);
+    let mut query = chat_messages::Entity::find()
+        .filter(
+            Access::Read(actor.id, Resource::ChatTemplates)
+                .condition(chat_messages::Column::CreatedBy),
+        )
+        .order_by_desc(chat_messages::Column::UpdatedAt);
 
     if let Some(keyword) = params
         .keyword
@@ -187,9 +194,9 @@ pub async fn get(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:chat:detail").await?;
-    let message = find_message(&ctx, id).await?;
-    Ok(responses::ok(detail_record(&ctx, message).await?))
+    let actor = authorize(&ctx, &auth, "system:chat:detail").await?;
+    let message = find_message(&ctx, id, Access::Read(actor.id, Resource::ChatTemplates)).await?;
+    Ok(responses::ok(detail_record(&ctx, &actor, message).await?))
 }
 
 #[utoipa::path(
@@ -208,6 +215,9 @@ pub async fn create(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:chat:create").await?;
     let draft = normalize_message(&params)?;
+    let attachments =
+        normalize_attachments(&ctx, &actor, params.attachments.unwrap_or_default()).await?;
+    let txn = ctx.db.begin().await?;
     let message = chat_messages::ActiveModel {
         title: Set(draft.title),
         content: Set(draft.content),
@@ -220,16 +230,11 @@ pub async fn create(
         updated_by: Set(Some(actor.id)),
         ..Default::default()
     }
-    .insert(&ctx.db)
+    .insert(&txn)
     .await?;
-    sync_attachments(
-        &ctx,
-        message.id,
-        actor.id,
-        params.attachments.unwrap_or_default(),
-    )
-    .await?;
-    Ok(responses::ok(detail_record(&ctx, message).await?))
+    sync_attachments(&txn, message.id, &actor, attachments).await?;
+    txn.commit().await?;
+    Ok(responses::ok(detail_record(&ctx, &actor, message).await?))
 }
 
 #[utoipa::path(
@@ -250,7 +255,10 @@ pub async fn update(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:chat:update").await?;
     let draft = normalize_message(&params)?;
-    let message = find_message(&ctx, id).await?;
+    let message = find_message(&ctx, id, Access::Owner(actor.id)).await?;
+    let attachments =
+        normalize_attachments(&ctx, &actor, params.attachments.unwrap_or_default()).await?;
+    let txn = ctx.db.begin().await?;
     let mut active = message.into_active_model();
     active.title = Set(draft.title);
     active.content = Set(draft.content);
@@ -258,15 +266,10 @@ pub async fn update(
     active.sent_at = Set(draft.sent_at);
     active.remark = Set(draft.remark);
     active.updated_by = Set(Some(actor.id));
-    let message = active.update(&ctx.db).await?;
-    sync_attachments(
-        &ctx,
-        message.id,
-        actor.id,
-        params.attachments.unwrap_or_default(),
-    )
-    .await?;
-    Ok(responses::ok(detail_record(&ctx, message).await?))
+    let message = active.update(&txn).await?;
+    sync_attachments(&txn, message.id, &actor, attachments).await?;
+    txn.commit().await?;
+    Ok(responses::ok(detail_record(&ctx, &actor, message).await?))
 }
 
 #[utoipa::path(
@@ -284,7 +287,7 @@ pub async fn delete(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:chat:delete").await?;
-    let message = find_message(&ctx, id).await?;
+    let message = find_message(&ctx, id, Access::Owner(actor.id)).await?;
     // Attachments cascade and are kept with the message.
     crate::services::recycle_bin::delete_row(
         &ctx.db,
@@ -312,7 +315,7 @@ pub async fn mark_sent(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:chat:update").await?;
-    let message = find_message(&ctx, id).await?;
+    let message = find_message(&ctx, id, Access::Owner(actor.id)).await?;
     let mut active = message.into_active_model();
     active.status = Set("sent".to_string());
     active.sent_at = Set(Some(Local::now().into()));
@@ -337,8 +340,8 @@ pub async fn copy(
     State(ctx): State<AppContext>,
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:chat:copy").await?;
-    let message = find_message(&ctx, id).await?;
+    let actor = authorize(&ctx, &auth, "system:chat:copy").await?;
+    let message = find_message(&ctx, id, Access::Read(actor.id, Resource::ChatTemplates)).await?;
     let mut active = message.into_active_model();
     let copy_count = active.copy_count.as_ref().saturating_add(1);
     active.copy_count = Set(copy_count);
@@ -397,19 +400,27 @@ fn normalize_message(params: &SaveChatMessageParams) -> ApiResult<NormalizedMess
     })
 }
 
-async fn sync_attachments(
+async fn normalize_attachments(
     ctx: &AppContext,
-    message_id: i32,
-    actor_id: i32,
-    attachments: Vec<ChatAttachmentParams>,
-) -> ApiResult<()> {
-    let mut normalized = Vec::with_capacity(attachments.len());
-    for params in attachments {
-        normalized.push(normalize_attachment(ctx, params).await?);
+    actor: &crate::models::users::Model,
+    params: Vec<ChatAttachmentParams>,
+) -> ApiResult<Vec<NormalizedAttachment>> {
+    let mut attachments = Vec::with_capacity(params.len());
+    for param in params {
+        attachments.push(normalize_attachment(ctx, actor, param).await?);
     }
+    Ok(attachments)
+}
+
+async fn sync_attachments(
+    txn: &sea_orm::DatabaseTransaction,
+    message_id: i32,
+    actor: &crate::models::users::Model,
+    normalized: Vec<NormalizedAttachment>,
+) -> ApiResult<()> {
     chat_message_attachments::Entity::delete_many()
         .filter(chat_message_attachments::Column::ChatMessageId.eq(message_id))
-        .exec(&ctx.db)
+        .exec(txn)
         .await?;
     for (index, attachment) in normalized.into_iter().enumerate() {
         let sort_order = i32::try_from(index).unwrap_or(i32::MAX);
@@ -423,10 +434,10 @@ async fn sync_attachments(
             mime_type: Set(attachment.mime_type),
             size_bytes: Set(attachment.size_bytes),
             sort_order: Set(sort_order),
-            created_by: Set(Some(actor_id)),
+            created_by: Set(Some(actor.id)),
             ..Default::default()
         }
-        .insert(&ctx.db)
+        .insert(txn)
         .await?;
     }
     Ok(())
@@ -434,10 +445,11 @@ async fn sync_attachments(
 
 async fn normalize_attachment(
     ctx: &AppContext,
+    actor: &crate::models::users::Model,
     params: ChatAttachmentParams,
 ) -> ApiResult<NormalizedAttachment> {
     match params.source_type.trim() {
-        SOURCE_MATERIAL => normalize_material_attachment(ctx, params).await,
+        SOURCE_MATERIAL => normalize_material_attachment(ctx, actor, params).await,
         SOURCE_LOCAL_FILE => normalize_local_attachment(ctx, params).await,
         _ => Err(ApiError::bad_request("invalid attachment source type")),
     }
@@ -445,12 +457,15 @@ async fn normalize_attachment(
 
 async fn normalize_material_attachment(
     ctx: &AppContext,
+    actor: &crate::models::users::Model,
     params: ChatAttachmentParams,
 ) -> ApiResult<NormalizedAttachment> {
     let upload_file_id = params
         .upload_file_id
         .ok_or_else(|| ApiError::bad_request("upload_file_id is required"))?;
-    let file = upload_files::Entity::find_by_id(upload_file_id)
+    let file = super::uploads::visible_files(ctx, actor)
+        .await?
+        .filter(upload_files::Column::Id.eq(upload_file_id))
         .one(&ctx.db)
         .await?
         .filter(|file| file.status == "active")
@@ -519,6 +534,7 @@ async fn normalize_local_attachment(
 
 async fn detail_record(
     ctx: &AppContext,
+    actor: &crate::models::users::Model,
     message: chat_messages::Model,
 ) -> ApiResult<ChatMessageDetailRecord> {
     let attachments = chat_message_attachments::Entity::find()
@@ -528,7 +544,7 @@ async fn detail_record(
         .await?;
     let mut records = Vec::with_capacity(attachments.len());
     for attachment in attachments {
-        records.push(attachment_record(ctx, attachment).await?);
+        records.push(attachment_record(ctx, actor, attachment).await?);
     }
     Ok(ChatMessageDetailRecord {
         message: ChatMessageRecord::from_model(message, u64::try_from(records.len()).unwrap_or(0)),
@@ -538,10 +554,13 @@ async fn detail_record(
 
 async fn attachment_record(
     ctx: &AppContext,
+    actor: &crate::models::users::Model,
     attachment: chat_message_attachments::Model,
 ) -> ApiResult<ChatAttachmentRecord> {
     let material_url = if let Some(upload_file_id) = attachment.upload_file_id {
-        upload_files::Entity::find_by_id(upload_file_id)
+        super::uploads::visible_files(ctx, actor)
+            .await?
+            .filter(upload_files::Column::Id.eq(upload_file_id))
             .one(&ctx.db)
             .await?
             .map(|file| file.url)
@@ -574,8 +593,13 @@ async fn record_with_attachment_count(
     Ok(ChatMessageRecord::from_model(message, count))
 }
 
-async fn find_message(ctx: &AppContext, id: i32) -> ApiResult<chat_messages::Model> {
+async fn find_message(
+    ctx: &AppContext,
+    id: i32,
+    access: Access,
+) -> ApiResult<chat_messages::Model> {
     chat_messages::Entity::find_by_id(id)
+        .filter(access.condition(chat_messages::Column::CreatedBy))
         .one(&ctx.db)
         .await?
         .ok_or_else(|| ApiError::bad_request("chat message not found"))

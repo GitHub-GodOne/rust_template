@@ -27,6 +27,7 @@ pub(super) struct Favorites {
 struct Editor {
     draft: HomeTransactions,
     search: String,
+    selected: Option<String>,
 }
 
 impl Editor {
@@ -44,8 +45,7 @@ impl Editor {
                     .map(|entry| (index, entry))
             })
             .collect();
-        let mut remove = None;
-        let mut swap = None;
+        let mut selected = self.selected.clone();
         if visible.is_empty() {
             ui.weak("尚未选择交易");
         }
@@ -53,38 +53,43 @@ impl Editor {
             .id_salt("chosen")
             .max_height(145.)
             .show(ui, |ui| {
-                for (position, &(index, entry)) in visible.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(entry.menu_label());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("移除").clicked() {
-                                remove = Some(index);
-                            }
-                            if ui
-                                .add_enabled(
-                                    position + 1 < visible.len(),
-                                    egui::Button::new("下移").small(),
-                                )
-                                .clicked()
-                            {
-                                swap = Some((index, visible[position + 1].0));
-                            }
-                            if ui
-                                .add_enabled(position > 0, egui::Button::new("上移").small())
-                                .clicked()
-                            {
-                                swap = Some((index, visible[position - 1].0));
-                            }
-                        });
-                    });
+                for (_, entry) in &visible {
+                    if ui
+                        .selectable_label(selected.as_ref() == Some(&entry.key), entry.menu_label())
+                        .clicked()
+                    {
+                        selected = Some(entry.key.clone());
+                    }
                 }
             });
-        if let Some(index) = remove {
-            self.draft.menus.remove(index);
-        }
-        if let Some((a, b)) = swap {
-            self.draft.menus.swap(a, b);
-        }
+        self.selected = selected;
+        let position = visible
+            .iter()
+            .position(|(_, entry)| Some(&entry.key) == self.selected.as_ref());
+        ui.horizontal(|ui| {
+            let up = ui
+                .add_enabled(position.is_some_and(|p| p > 0), egui::Button::new("上移"))
+                .clicked();
+            let down = ui
+                .add_enabled(
+                    position.is_some_and(|p| p + 1 < visible.len()),
+                    egui::Button::new("下移"),
+                )
+                .clicked();
+            let remove = ui
+                .add_enabled(position.is_some(), egui::Button::new("移除"))
+                .clicked();
+            if let Some(pos) = position {
+                let index = visible[pos].0;
+                if up || down {
+                    let neighbor = if up { pos - 1 } else { pos + 1 };
+                    self.draft.menus.swap(index, visible[neighbor].0);
+                } else if remove {
+                    self.draft.menus.remove(index);
+                    self.selected = None;
+                }
+            }
+        });
         ui.separator();
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
@@ -107,6 +112,7 @@ impl Editor {
                     found = true;
                     if ui.button(format!("＋ {label}")).clicked() {
                         self.draft.menus.push(entry.key.clone());
+                        self.selected = Some(entry.key.clone());
                     }
                 }
                 if !found {
@@ -168,6 +174,7 @@ impl Favorites {
                     self.editor = Some(Editor {
                         draft: keys.clone(),
                         search: String::new(),
+                        selected: None,
                     });
                 }
                 if ui

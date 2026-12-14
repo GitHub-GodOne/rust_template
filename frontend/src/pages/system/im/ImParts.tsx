@@ -17,7 +17,7 @@ import {
   Spin,
   Typography,
 } from "antd";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, memo, useEffect, useMemo, useState } from "react";
 import {
   type ImContact,
   type ImMessage,
@@ -28,6 +28,7 @@ import { formatBytes } from "../../../components/admin/finder/finderModel";
 import { t } from "../../../i18n";
 import { reportError } from "../../../utils/diagnostics";
 import { avatarColor, initial } from "./imFormat";
+import { messageLinks } from "./messageLinks";
 
 export function ImAvatar({
   id,
@@ -126,6 +127,29 @@ export async function downloadImFile(message: ImMessage) {
   }
 }
 
+const MessageText = memo(function MessageText({
+  content,
+}: { content: string }) {
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const link of messageLinks(content)) {
+    parts.push(content.slice(cursor, link.start));
+    parts.push(
+      <a
+        key={link.start}
+        href={link.href}
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        {content.slice(link.start, link.end)}
+      </a>,
+    );
+    cursor = link.end;
+  }
+  parts.push(content.slice(cursor));
+  return <span className="im-text">{parts}</span>;
+});
+
 /** The body of a chat bubble. */
 export function MessageBody({
   message,
@@ -158,7 +182,7 @@ export function MessageBody({
       </button>
     );
   }
-  return <span className="im-text">{message.content}</span>;
+  return <MessageText content={message.content} />;
 }
 
 type PickerProps = {

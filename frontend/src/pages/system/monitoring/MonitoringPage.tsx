@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   ClockCircleOutlined,
   CloudServerOutlined,
@@ -57,6 +58,7 @@ import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
 import { WidgetCard } from "../../../components/admin/WidgetCard";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 import { formatBytes } from "../uploads/uploadTaskManager";
 import { TemperatureCard, TemperatureHistory } from "./TemperaturePanel";
@@ -230,9 +232,22 @@ function GpuCards({
 }
 
 export function MonitoringPage() {
-  const [rulePage, setRulePage] = useState(1);
-  const [eventPage, setEventPage] = useState(1);
-  const [processPage, setProcessPage] = useState(1);
+  const {
+    page: rulePage,
+    pageSize: rulePageSize,
+    onChange: changeRulePage,
+  } = useServerPagination();
+  const {
+    page: eventPage,
+    pageSize: eventPageSize,
+    onChange: changeEventPage,
+  } = useServerPagination();
+  const {
+    page: processPage,
+    setPage: setProcessPage,
+    pageSize: processPageSize,
+    onChange: changeProcessPage,
+  } = useServerPagination();
   const [processKeyword, setProcessKeyword] = useState("");
   const [processSort, setProcessSort] = useState("cpu");
   const [processOrder, setProcessOrder] = useState("desc");
@@ -246,32 +261,27 @@ export function MonitoringPage() {
     queryFn: fetchMonitoringOverview,
     refetchInterval: 3000,
   });
-  const processQuery = useQuery({
-    queryKey: [
-      "admin-monitoring-processes",
-      processPage,
-      processKeyword,
-      processSort,
-      processOrder,
-    ],
-    queryFn: () =>
-      fetchMonitorProcesses({
-        page: processPage,
-        page_size: 10,
-        keyword: processKeyword || undefined,
-        sort: processSort,
-        order: processOrder,
-      }),
-    refetchInterval: 5000,
+  const processQuery = useTableQuery(
+    ["admin-monitoring-processes"],
+    fetchMonitorProcesses,
+    {
+      page: processPage,
+      page_size: processPageSize,
+      keyword: processKeyword || undefined,
+      sort: processSort,
+      order: processOrder,
+    },
+    { refetchInterval: 5000 },
+  );
+  const rulesQuery = useTableQuery(["admin-rate-limits"], fetchRateLimitRules, {
+    page: rulePage,
+    page_size: rulePageSize,
   });
-  const rulesQuery = useQuery({
-    queryKey: ["admin-rate-limits", rulePage],
-    queryFn: () => fetchRateLimitRules({ page: rulePage, page_size: 10 }),
-  });
-  const eventsQuery = useQuery({
-    queryKey: ["admin-rate-limit-events", eventPage],
-    queryFn: () => fetchRateLimitEvents({ page: eventPage, page_size: 10 }),
-  });
+  const eventsQuery = useTableQuery(
+    ["admin-rate-limit-events"],
+    fetchRateLimitEvents,
+    { page: eventPage, page_size: eventPageSize },
+  );
   const saveMutation = useMutation({
     mutationFn: (values: SaveRateLimitRuleParams) =>
       editing
@@ -588,7 +598,7 @@ export function MonitoringPage() {
                         rowKey="mount_point"
                         columns={diskColumns()}
                         dataSource={server?.disks ?? []}
-                        loading={overviewQuery.isLoading}
+                        loading={overviewQuery.isFetching}
                         pagination={false}
                       />
                     </Card>
@@ -599,7 +609,7 @@ export function MonitoringPage() {
                         rowKey="interface"
                         columns={networkColumns()}
                         dataSource={server?.networks ?? []}
-                        loading={overviewQuery.isLoading}
+                        loading={overviewQuery.isFetching}
                         pagination={false}
                       />
                     </Card>
@@ -690,12 +700,14 @@ export function MonitoringPage() {
                 <DataTable<ProcessRecord>
                   rowKey="pid"
                   columns={processColumns}
+                  pageSource={processQuery.pageSource}
                   dataSource={processQuery.data?.items ?? []}
-                  loading={processQuery.isLoading}
+                  loading={processQuery.isFetching}
                   pagination={{
                     current: processPage,
+                    pageSize: processPageSize,
                     total: processQuery.data?.total ?? 0,
-                    onChange: setProcessPage,
+                    onChange: changeProcessPage,
                   }}
                 />
               </Space>
@@ -731,12 +743,14 @@ export function MonitoringPage() {
                 />
                 <DataTable<RateLimitRuleRecord>
                   columns={ruleColumns}
+                  pageSource={rulesQuery.pageSource}
                   dataSource={rulesQuery.data?.items ?? []}
-                  loading={rulesQuery.isLoading}
+                  loading={rulesQuery.isFetching}
                   pagination={{
                     current: rulePage,
+                    pageSize: rulePageSize,
                     total: rulesQuery.data?.total ?? 0,
-                    onChange: setRulePage,
+                    onChange: changeRulePage,
                   }}
                 />
               </Space>
@@ -748,12 +762,14 @@ export function MonitoringPage() {
             children: (
               <DataTable<RateLimitEventRecord>
                 columns={eventColumns}
+                pageSource={eventsQuery.pageSource}
                 dataSource={eventsQuery.data?.items ?? []}
-                loading={eventsQuery.isLoading}
+                loading={eventsQuery.isFetching}
                 pagination={{
                   current: eventPage,
+                  pageSize: eventPageSize,
                   total: eventsQuery.data?.total ?? 0,
-                  onChange: setEventPage,
+                  onChange: changeEventPage,
                 }}
               />
             ),

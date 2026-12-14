@@ -115,10 +115,12 @@ pub async fn list(
     State(ctx): State<AppContext>,
     Query(params): Query<RecycleQueryParams>,
 ) -> ApiResult<Response> {
-    authorize(&ctx, &auth, "system:recycle:list").await?;
+    let actor = authorize(&ctx, &auth, "system:recycle:list").await?;
     let page = params.page.unwrap_or(1).max(1);
     let page_size = params.page_size.unwrap_or(20).clamp(1, 100);
-    let mut query = recycle_bin::Entity::find().order_by_desc(recycle_bin::Column::Id);
+    let mut query = recycle_bin::Entity::find()
+        .filter(recycle_bin::Column::DeletedBy.eq(actor.id))
+        .order_by_desc(recycle_bin::Column::Id);
     if let Some(resource) = params.resource.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(recycle_bin::Column::Resource.eq(resource));
     }
@@ -189,6 +191,7 @@ pub async fn restore(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:recycle:restore").await?;
+    require_own_entry(&ctx, id, actor.id).await?;
     let (entry, hook) = bin::restore(&ctx.db, id).await?;
     if let RestoreHook::ConfigItem { collection, item } = hook {
         let restored = match collection.as_str() {
@@ -246,6 +249,7 @@ pub async fn purge(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:recycle:purge").await?;
     require_reauth(&ctx, &session).await?;
+    require_own_entry(&ctx, id, actor.id).await?;
     let entry = bin::purge(&ctx.db, id).await?;
     log(
         &ctx,
@@ -278,7 +282,7 @@ pub async fn empty(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:recycle:purge").await?;
     require_reauth(&ctx, &session).await?;
-    let mut query = recycle_bin::Entity::find();
+    let mut query = recycle_bin::Entity::find().filter(recycle_bin::Column::DeletedBy.eq(actor.id));
     if let Some(resource) = params.resource.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(recycle_bin::Column::Resource.eq(resource));
     }
@@ -297,4 +301,13 @@ pub async fn empty(
     )
     .await;
     Ok(responses::ok(PurgedCount { purged }))
+}
+
+async fn require_own_entry(ctx: &AppContext, id: i32, actor_id: i32) -> ApiResult<()> {
+    recycle_bin::Entity::find_by_id(id)
+        .filter(recycle_bin::Column::DeletedBy.eq(actor_id))
+        .one(&ctx.db)
+        .await?
+        .ok_or_else(|| crate::errors::ApiError::not_found("回收站记录不存在"))?;
+    Ok(())
 }

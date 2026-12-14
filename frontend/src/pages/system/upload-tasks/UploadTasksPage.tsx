@@ -55,7 +55,7 @@ export function UploadTasksPage() {
             <DataTable
               columns={columns}
               dataSource={uploadTasks}
-              loading={uploadTasksQuery.isLoading}
+              loading={uploadTasksQuery.isFetching}
               pagination={false}
               scroll={{ x: 1100 }}
             />

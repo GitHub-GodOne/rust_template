@@ -1,5 +1,6 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import { BellOutlined, DeleteOutlined, PlusOutlined } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
   Drawer,
@@ -26,6 +27,7 @@ import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 
 const levelColor: Record<string, string> = {
@@ -36,7 +38,12 @@ const levelColor: Record<string, string> = {
 };
 
 export function NotificationsPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [level, setLevel] = useState<string>();
   const [detail, setDetail] = useState<NotificationRecord | null>(null);
@@ -44,16 +51,16 @@ export function NotificationsPage() {
   const [form] = Form.useForm<SaveNotificationParams>();
   const queryClient = useQueryClient();
 
-  const notificationsQuery = useQuery({
-    queryKey: ["admin-notifications", page, keyword, level],
-    queryFn: () =>
-      fetchNotifications({
-        page,
-        page_size: 10,
-        keyword: keyword || undefined,
-        level,
-      }),
-  });
+  const notificationsQuery = useTableQuery(
+    ["admin-notifications"],
+    fetchNotifications,
+    {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+      level,
+    },
+  );
   const createMutation = useMutation({
     mutationFn: createNotification,
     onSuccess: () => {
@@ -195,12 +202,14 @@ export function NotificationsPage() {
     >
       <DataTable<NotificationRecord>
         columns={columns}
+        pageSource={notificationsQuery.pageSource}
         dataSource={notificationsQuery.data?.items ?? []}
-        loading={notificationsQuery.isLoading}
+        loading={notificationsQuery.isFetching}
         pagination={{
           current: page,
+          pageSize,
           total: notificationsQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
       <Modal

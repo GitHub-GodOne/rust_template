@@ -1,4 +1,3 @@
-import { reportError } from "../../../utils/diagnostics";
 import { CopyOutlined, DeleteOutlined, EditOutlined } from "@ant-design/icons";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -7,7 +6,6 @@ import {
   Empty,
   Input,
   List,
-  Pagination,
   Popconfirm,
   Space,
   Tag,
@@ -22,7 +20,9 @@ import {
   clearDbHistory,
   fetchDbHistory,
 } from "../../../api/admin/dbManager";
+import { StandardTablePagination } from "../../../components/admin/StandardTablePagination";
 import { t } from "../../../i18n";
+import { reportError } from "../../../utils/diagnostics";
 import { formatDuration } from "./dbUtils";
 
 const PAGE_SIZE = 20;
@@ -162,7 +162,8 @@ export function HistoryDrawer({
         <Empty description={t("暂无执行历史")} />
       )}
       {history.data && history.data.total > PAGE_SIZE ? (
-        <Pagination
+        <StandardTablePagination
+          showSizeChanger={false}
           size="small"
           className="db-history-pagination"
           current={page}

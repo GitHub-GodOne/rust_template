@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   CheckCircleOutlined,
   CloudServerOutlined,
@@ -42,6 +43,7 @@ import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 
@@ -51,7 +53,12 @@ const providerOptions = [
 ];
 
 export function StorageProfilesPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [selectedProfileId, setSelectedProfileId] = useState<number>();
   const [editingProfile, setEditingProfile] =
@@ -66,15 +73,15 @@ export function StorageProfilesPage() {
   const effectiveDataScope = useAuthStore((state) => state.effectiveDataScope);
   const queryClient = useQueryClient();
 
-  const profilesQuery = useQuery({
-    queryKey: ["admin-storage-profiles", page, keyword],
-    queryFn: () =>
-      fetchStorageProfiles({
-        page,
-        page_size: 10,
-        keyword: keyword || undefined,
-      }),
-  });
+  const profilesQuery = useTableQuery(
+    ["admin-storage-profiles"],
+    fetchStorageProfiles,
+    {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+    },
+  );
   const tenantsQuery = useQuery({
     queryKey: ["admin-storage-tenants"],
     enabled: effectiveDataScope === "all",
@@ -429,15 +436,17 @@ export function StorageProfilesPage() {
                 </Space>
                 <DataTable<StorageProfileRecord>
                   columns={profileColumns}
+                  pageSource={profilesQuery.pageSource}
                   dataSource={profiles}
-                  loading={profilesQuery.isLoading}
+                  loading={profilesQuery.isFetching}
                   rowClassName={(record) =>
                     record.id === activeProfileId ? "selected-list-item" : ""
                   }
                   pagination={{
                     current: page,
+                    pageSize,
                     total: profilesQuery.data?.total ?? 0,
-                    onChange: setPage,
+                    onChange: changePage,
                   }}
                 />
               </Space>
@@ -479,7 +488,7 @@ export function StorageProfilesPage() {
                 <DataTable<StorageBucketRecord>
                   columns={bucketColumns}
                   dataSource={bucketsQuery.data ?? []}
-                  loading={bucketsQuery.isLoading}
+                  loading={bucketsQuery.isFetching}
                   pagination={false}
                 />
               </Space>

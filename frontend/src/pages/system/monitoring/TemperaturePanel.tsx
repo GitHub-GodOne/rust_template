@@ -1,5 +1,5 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import { ReloadOutlined } from "@ant-design/icons";
-import { useQuery } from "@tanstack/react-query";
 import {
   Alert,
   Button,
@@ -19,6 +19,7 @@ import {
   fetchTemperatureHistory,
 } from "../../../api/admin/monitoring";
 import { DataTable } from "../../../components/admin/DataTable";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 
 function formatTemperature(value: number | null | undefined) {
@@ -126,13 +127,20 @@ export function TemperatureCard({
 }
 
 export function TemperatureHistory() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination(20);
   const [hours, setHours] = useState(24);
-  const history = useQuery({
-    queryKey: ["admin-temperature-history", page, hours],
-    queryFn: () => fetchTemperatureHistory({ page, page_size: 20, hours }),
-    refetchInterval: 60_000,
-  });
+  const history = useTableQuery(
+    ["admin-temperature-history"],
+    fetchTemperatureHistory,
+    { page, page_size: pageSize, hours },
+    { refetchInterval: 60_000 },
+    ["hours"],
+  );
   const columns: ColumnsType<TemperatureRecord> = [
     {
       title: t("采样时间"),
@@ -184,8 +192,9 @@ export function TemperatureHistory() {
       <DataTable<TemperatureRecord>
         rowKey="id"
         columns={columns}
+        pageSource={history.pageSource}
         dataSource={history.data?.items ?? []}
-        loading={history.isLoading}
+        loading={history.isFetching}
         scroll={{ x: 900 }}
         expandable={{
           expandedRowRender: (record) => (
@@ -199,10 +208,10 @@ export function TemperatureHistory() {
         }}
         pagination={{
           current: page,
-          pageSize: 20,
+          pageSize,
           total: history.data?.total ?? 0,
-          onChange: setPage,
-          showSizeChanger: false,
+          onChange: changePage,
+          showSizeChanger: true,
         }}
       />
     </Space>

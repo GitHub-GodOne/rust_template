@@ -1,4 +1,3 @@
-import { reportError } from "../../../utils/diagnostics";
 import {
   CodeOutlined,
   DeleteOutlined,
@@ -21,7 +20,6 @@ import {
   Empty,
   Input,
   Modal,
-  Pagination,
   Select,
   Space,
   Table,
@@ -51,7 +49,10 @@ import {
   exportDbRows,
   fetchDbRows,
 } from "../../../api/admin/dbManager";
+import { StandardTablePagination } from "../../../components/admin/StandardTablePagination";
 import { t } from "../../../i18n";
+import { downloadTable } from "../../../utils/tableExport/downloadTable";
+import { reportError } from "../../../utils/diagnostics";
 import { CellText, columnWidth } from "./ResultGrid";
 import {
   deleteTemplate,
@@ -376,17 +377,31 @@ export function TableDataView({
     onError: (error) => reportError(error.message, error),
   });
 
-  const exportRows = (format: DbExportFormat) => {
+  const exportRows = (format: DbExportFormat, all = false) => {
     const hide = message.loading(t("正在导出…"), 0);
     exportDbRows(
       connectionId,
-      { database, schema, table, sort, filters, where },
+      { database, schema, table, sort, filters: all ? [] : filters, where: all ? "" : where },
       format,
     )
       .then((count) => message.success(t("已导出 {0} 行", count)))
-      .catch((error: Error) => reportError(error.message || t("导出失败"), error))
+      .catch((error: Error) =>
+        reportError(error.message || t("导出失败"), error),
+      )
       .finally(hide);
   };
+
+  const hasFilters = Boolean(filters.length || where.trim());
+  const excelItems = [
+    { key: "page-xlsx", label: t("导出本页 Excel"), disabled: rowsQuery.isFetching || !data?.rows.length,
+      onClick: () => {
+        if (data) void downloadTable({ rows: [columns.map(column => column.name), ...data.rows] }, "xlsx", table)
+          .catch(error => reportError(error));
+      }
+    },
+    { key: "xlsx", label: hasFilters ? t("导出筛选结果全部页 Excel") : t("导出全部页 Excel"), onClick: () => exportRows("xlsx") },
+    ...(hasFilters ? [{key: "all-xlsx", label: t("导出全部数据 Excel"), onClick: () => exportRows("xlsx", true)}] : []),
+  ];
 
   const applyFilters = () => {
     guardChanges(() => {
@@ -602,6 +617,7 @@ export function TableDataView({
           <Dropdown
             menu={{
               items: [
+                ...excelItems,
                 { key: "csv", label: "CSV", onClick: () => exportRows("csv") },
                 {
                   key: "json",
@@ -829,7 +845,7 @@ export function TableDataView({
         <Typography.Text type="secondary" className="db-sql-preview" ellipsis>
           {data?.sql}
         </Typography.Text>
-        <Pagination
+        <StandardTablePagination
           size="small"
           current={page}
           pageSize={pageSize}
@@ -850,6 +866,7 @@ export function TableDataView({
           open
           menu={{
             items: [
+              ...excelItems,
               {
                 key: "copy",
                 label: t("复制值"),

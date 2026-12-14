@@ -1573,7 +1573,70 @@ async fn super_admin_can_manage_email_templates() {
                 "locals": { "name": "Alice", "domain": "https://example.test" }
             }))
             .await;
-        assert_eq!(test_send_response.status_code(), 200);
+        assert_eq!(test_send_response.status_code(), 400);
+        assert_eq!(test_send_response.json::<serde_json::Value>()["code"], "SMTP_NOT_CONFIGURED");
+
+        let protected_resend = request.post(&format!("/api/admin/email-templates/{template_id}/send"))
+            .add_header(auth_key.clone(), auth_value.clone())
+            .json(&serde_json::json!({"provider":"resend","to":"reader@example.test","locals":{}})).await;
+        assert_eq!(protected_resend.status_code(), 400);
+        assert_eq!(protected_resend.json::<serde_json::Value>()["code"], "MAIL_STUB_ENABLED");
+
+        // Exercise a real SMTP transaction on loopback, including the final DATA acknowledgement.
+        let smtp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = smtp.local_addr().unwrap().port();
+        let receive = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let (stream, _) = smtp.accept().await.unwrap();
+            let (input, mut output) = stream.into_split();
+            output.write_all(b"220 localhost test smtp\r\n").await.unwrap();
+            let mut lines = BufReader::new(input).lines();
+            let mut body = String::new();
+            let mut reading_data = false;
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if reading_data {
+                    if line == "." {
+                        output.write_all(b"250 accepted\r\n").await.unwrap();
+                        break;
+                    }
+                    body.push_str(&line);
+                    body.push('\n');
+                } else if line == "DATA" {
+                    reading_data = true;
+                    output.write_all(b"354 enter message\r\n").await.unwrap();
+                } else {
+                    output.write_all(b"250 localhost\r\n").await.unwrap();
+                }
+            }
+            body
+        });
+        let mut smtp_ctx = ctx.clone();
+        let config = smtp_ctx.config.mailer.as_mut().unwrap();
+        config.stub = false;
+        let smtp = config.smtp.as_mut().unwrap();
+        smtp.host = "127.0.0.1".to_string();
+        smtp.port = port;
+        smtp.enable = true;
+        smtp.secure = false;
+        smtp.auth = None;
+        smtp_ctx.mailer = Some(loco_rs::mailer::EmailSender::smtp(smtp).unwrap());
+        smtp_ctx.config.settings = Some(serde_json::json!({"mail_from":"from@example.test"}));
+        let route = Router::new()
+            .route("/{id}/send", post(gpt_images::controllers::admin::email_templates::send))
+            .with_state(smtp_ctx);
+        let server = TestServer::new(route).unwrap();
+        let path = format!("/{template_id}/send");
+        let payload = serde_json::json!({"to":"reader@example.test","locals":{"name":"Alice","domain":"example.test"}});
+        server.post(&path).json(&payload).await.assert_status_unauthorized();
+        server.post(&path).add_header(auth_key.clone(),auth_value.clone())
+            .json(&payload).await.assert_status_ok();
+        let letter = tokio::time::timeout(Duration::from_secs(5), receive).await.unwrap().unwrap();
+        assert!(letter.contains("From: from@example.test") && letter.contains("Subject: Hi Alice"));
+        assert!(letter.contains("reader@example.test") && letter.contains("Hello Alice"));
+        let failed = server.post(&path).add_header(auth_key.clone(),auth_value.clone())
+            .json(&payload).await;
+        failed.assert_status_internal_server_error();
+        assert_eq!(failed.json::<serde_json::Value>()["code"], "SMTP_DELIVERY_FAILED");
 
         let delete_builtin_response = request
             .delete("/api/admin/email-templates/1")
@@ -2552,7 +2615,7 @@ async fn super_admin_can_manage_command_runs() {
             .json(&serde_json::json!({
                 "name": "取消请求测试",
                 "working_directory": cwd,
-                "command_line": "while true; do :; done",
+                "command_line": if cfg!(windows) { "Start-Sleep -Seconds 15" } else { "sleep 15" },
                 "timeout_seconds": 10
             }))
             .await;
@@ -2572,7 +2635,7 @@ async fn super_admin_can_manage_command_runs() {
             .post(&format!("/api/admin/command-runs/{long_run_id}/cancel"))
             .add_header(auth_key.clone(), auth_value.clone())
             .await;
-        assert_eq!(cancel.status_code(), 200);
+        assert_eq!(cancel.status_code(), 200, "{}", cancel.text());
         let cancel_body = cancel.text();
         assert!(cancel_body.contains("cancelled"), "{cancel_body}");
         let cancelled = wait_for_command_run(&request, &auth_key, &auth_value, long_run_id).await;

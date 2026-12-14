@@ -8,15 +8,22 @@ const { i18n, i18nRequire } = require("./support/i18n-stub.cjs");
 const React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 
-const source = fs.readFileSync(path.join(__dirname, "../src/pages/system/monitoring/TemperaturePanel.tsx"), "utf8");
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
-}).outputText;
+function compile(relativePath) {
+  const source = fs.readFileSync(path.join(__dirname, relativePath), "utf8");
+  return ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+}
+const pagination = {};
+vm.runInNewContext(compile("../src/components/admin/useServerPagination.ts"), { exports: pagination, require });
+const compiled = compile("../src/pages/system/monitoring/TemperaturePanel.tsx");
 const output = { exports: {} };
 vm.runInNewContext(compiled, {
   exports: output.exports,
   require(name) {
     if (/(^|\/)i18n$/.test(name)) return i18n;
+    if (name === "../../../components/admin/useTableQuery") return { useTableQuery: () => ({}) };
+    if (name === "../../../components/admin/useServerPagination") return pagination;
     if (name === "../../../api/admin/monitoring") return { fetchTemperatureHistory: () => Promise.resolve({ items: [], total: 0 }) };
     if (name === "../../../components/admin/DataTable") {
       return { DataTable: ({ columns, dataSource }) => React.createElement("table", {}, dataSource.map((row) =>

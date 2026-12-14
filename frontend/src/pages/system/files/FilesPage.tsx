@@ -1193,9 +1193,18 @@ export function FilesPage() {
           onFiles={enqueueFiles}
         >
           <FinderItems
+            backgroundMenu={[
+              ...(canCreate ? createMenuItems : []),
+              {
+                key: "refresh",
+                label: t("刷新"),
+                icon: <ReloadOutlined />,
+                onClick: refreshFiles,
+              },
+            ]}
             items={finderItems}
             view={view}
-            loading={browserQuery.isLoading}
+            loading={browserQuery.isFetching}
             selectedKey={selectedKey}
             onSelect={setSelectedKey}
             onOpen={openItem}

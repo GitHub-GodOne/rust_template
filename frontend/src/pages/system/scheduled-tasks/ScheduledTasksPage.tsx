@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   DeleteOutlined,
   EditOutlined,
@@ -5,7 +6,7 @@ import {
   PlusOutlined,
   ScheduleOutlined,
 } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Drawer,
   Input,
@@ -37,6 +38,7 @@ import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 
 const statusColor: Record<string, string> = {
@@ -47,21 +49,31 @@ const statusColor: Record<string, string> = {
 };
 
 export function ScheduledTasksPage() {
-  const [page, setPage] = useState(1);
-  const [runPage, setRunPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
+  const {
+    page: runPage,
+    pageSize: runPageSize,
+    onChange: changeRunPage,
+  } = useServerPagination();
   const [editing, setEditing] = useState<ScheduledTaskRecord | null>(null);
   const [open, setOpen] = useState(false);
   const [runDetail, setRunDetail] = useState<TaskRunRecord | null>(null);
   const [form] = Form.useForm<SaveScheduledTaskParams>();
   const queryClient = useQueryClient();
 
-  const tasksQuery = useQuery({
-    queryKey: ["admin-scheduled-tasks", page],
-    queryFn: () => fetchScheduledTasks({ page, page_size: 10 }),
-  });
-  const runsQuery = useQuery({
-    queryKey: ["admin-scheduled-task-runs", runPage],
-    queryFn: () => fetchTaskRuns({ page: runPage, page_size: 10 }),
+  const tasksQuery = useTableQuery(
+    ["admin-scheduled-tasks"],
+    fetchScheduledTasks,
+    { page, page_size: pageSize },
+  );
+  const runsQuery = useTableQuery(["admin-scheduled-task-runs"], fetchTaskRuns, {
+    page: runPage,
+    page_size: runPageSize,
   });
   const saveMutation = useMutation({
     mutationFn: (values: SaveScheduledTaskParams) =>
@@ -243,12 +255,14 @@ export function ScheduledTasksPage() {
             children: (
               <DataTable<ScheduledTaskRecord>
                 columns={taskColumns}
+                pageSource={tasksQuery.pageSource}
                 dataSource={tasksQuery.data?.items ?? []}
-                loading={tasksQuery.isLoading}
+                loading={tasksQuery.isFetching}
                 pagination={{
                   current: page,
+                  pageSize,
                   total: tasksQuery.data?.total ?? 0,
-                  onChange: setPage,
+                  onChange: changePage,
                 }}
               />
             ),
@@ -259,12 +273,14 @@ export function ScheduledTasksPage() {
             children: (
               <DataTable<TaskRunRecord>
                 columns={runColumns}
+                pageSource={runsQuery.pageSource}
                 dataSource={runsQuery.data?.items ?? []}
-                loading={runsQuery.isLoading}
+                loading={runsQuery.isFetching}
                 pagination={{
                   current: runPage,
+                  pageSize: runPageSize,
                   total: runsQuery.data?.total ?? 0,
-                  onChange: setRunPage,
+                  onChange: changeRunPage,
                 }}
               />
             ),

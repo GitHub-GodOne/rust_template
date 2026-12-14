@@ -66,6 +66,9 @@ async fn run_workflow_steps(db: &DatabaseConnection, workflow_run_id: i32) -> Ap
     let workflow_id = workflow_run
         .workflow_id
         .ok_or_else(|| ApiError::bad_request("workflow run has no workflow"))?;
+    let owner = workflow_run
+        .created_by
+        .ok_or_else(|| ApiError::forbidden("workflow run has no owner"))?;
     let steps = command_workflow_steps::Entity::find()
         .filter(command_workflow_steps::Column::WorkflowId.eq(workflow_id))
         .filter(command_workflow_steps::Column::Enabled.eq(true))
@@ -86,6 +89,7 @@ async fn run_workflow_steps(db: &DatabaseConnection, workflow_run_id: i32) -> Ap
     for step in steps {
         let run_step = create_run_step(db, workflow_run_id, &step).await?;
         let template = command_templates::Entity::find_by_id(step.template_id)
+            .filter(command_templates::Column::CreatedBy.eq(owner))
             .one(db)
             .await?
             .ok_or_else(|| ApiError::bad_request("command template not found"))?;

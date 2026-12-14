@@ -6,7 +6,7 @@ import {
   SendOutlined,
   StopOutlined,
 } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Input,
   InputNumber,
@@ -26,23 +26,24 @@ import {
   type ContentArticleRecord,
   type ContentCategoryRecord,
   type SaveContentCategoryParams,
-  archiveContentArticle,
-  createContentCategory,
-  deleteContentArticle,
-  deleteContentCategory,
-  fetchContentArticles,
-  fetchContentCategories,
-  publishContentArticle,
-  updateContentCategory,
+  contentApi,
 } from "../../../api/admin/content";
 import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import { t } from "../../../i18n";
 import { BlogAppearanceTab } from "./BlogAppearanceTab";
 import { BlogCommentsTab } from "./BlogCommentsTab";
+import {
+  BlogSitesTab,
+  SitePicker,
+  siteFrom,
+  useBlogSites,
+} from "./BlogSitesTab";
 
 const statusOptions = [
   { value: "draft", label: t("草稿") },
@@ -59,10 +60,14 @@ const statusLabels: Record<string, { label: string; color: string }> = {
 export function ContentPage() {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab");
+  const sites = useBlogSites();
+  const siteId = siteFrom(params);
   const activeTab =
-    tab && ["articles", "appearance", "comments"].includes(tab)
+    tab && ["articles", "appearance", "comments", "sites"].includes(tab)
       ? tab
       : "categories";
+  const select = (id: number, tab = activeTab) =>
+    setParams({ site_id: String(id), tab }, { replace: true });
 
   return (
     <CrudPage
@@ -70,35 +75,59 @@ export function ContentPage() {
       subtitle={t("维护后台模板的内容栏目、文章草稿、发布状态与 SEO 信息")}
       breadcrumb={[t("系统管理"), t("内容管理")]}
       icon={<BookOutlined />}
+      extra={<SitePicker query={sites} id={siteId} select={select} />}
     >
       <Tabs
+        key={siteId}
         activeKey={activeTab}
-        onChange={(tab) => setParams({ tab }, { replace: true })}
+        onChange={(tab) => select(siteId, tab)}
         items={[
           {
             key: "categories",
             label: t("栏目管理"),
-            children: <ContentCategoriesTab />,
+            children: <ContentCategoriesTab siteId={siteId} />,
           },
           {
             key: "articles",
             label: t("文章管理"),
-            children: <ContentArticlesTab />,
+            children: <ContentArticlesTab siteId={siteId} />,
           },
           {
             key: "appearance",
             label: t("博客外观"),
-            children: <BlogAppearanceTab />,
+            children: <BlogAppearanceTab siteId={siteId} />,
           },
-          { key: "comments", label: t("评论"), children: <BlogCommentsTab /> },
+          {
+            key: "comments",
+            label: t("评论"),
+            children: <BlogCommentsTab siteId={siteId} />,
+          },
+          {
+            key: "sites",
+            label: t("博客站点"),
+            children: (
+              <BlogSitesTab query={sites} selected={siteId} select={select} />
+            ),
+          },
         ]}
       />
     </CrudPage>
   );
 }
 
-function ContentCategoriesTab() {
-  const [page, setPage] = useState(1);
+function ContentCategoriesTab({ siteId }: { siteId: number }) {
+  const {
+    fetchContentCategories,
+    createContentCategory,
+    updateContentCategory,
+    deleteContentCategory,
+  } = contentApi(siteId);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [enabled, setEnabled] = useState<boolean>();
   const [editing, setEditing] = useState<ContentCategoryRecord | null>(null);
@@ -106,16 +135,16 @@ function ContentCategoriesTab() {
   const [form] = Form.useForm<SaveContentCategoryParams>();
   const queryClient = useQueryClient();
 
-  const categoriesQuery = useQuery({
-    queryKey: ["admin-content-categories", page, keyword, enabled],
-    queryFn: () =>
-      fetchContentCategories({
-        page,
-        page_size: 10,
-        keyword: keyword || undefined,
-        enabled,
-      }),
-  });
+  const categoriesQuery = useTableQuery(
+    ["admin-content-categories", siteId],
+    fetchContentCategories,
+    {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+      enabled,
+    },
+  );
 
   const saveMutation = useMutation({
     mutationFn: (values: SaveContentCategoryParams) =>
@@ -126,7 +155,9 @@ function ContentCategoriesTab() {
       message.success(t("栏目已保存"));
       setFormOpen(false);
       setEditing(null);
-      queryClient.invalidateQueries({ queryKey: ["admin-content-categories"] });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-content-categories", siteId],
+      });
     },
   });
 
@@ -134,7 +165,9 @@ function ContentCategoriesTab() {
     mutationFn: deleteContentCategory,
     onSuccess: () => {
       message.success(t("栏目已删除"));
-      queryClient.invalidateQueries({ queryKey: ["admin-content-categories"] });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-content-categories", siteId],
+      });
     },
   });
 
@@ -231,12 +264,14 @@ function ContentCategoriesTab() {
       </Space>
       <DataTable<ContentCategoryRecord>
         columns={columns}
+        pageSource={categoriesQuery.pageSource}
         dataSource={categoriesQuery.data?.items ?? []}
-        loading={categoriesQuery.isLoading}
+        loading={categoriesQuery.isFetching}
         pagination={{
           current: page,
+          pageSize,
           total: categoriesQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
 
@@ -289,8 +324,20 @@ function ContentCategoriesTab() {
   );
 }
 
-function ContentArticlesTab() {
-  const [page, setPage] = useState(1);
+function ContentArticlesTab({ siteId }: { siteId: number }) {
+  const {
+    fetchContentCategories,
+    fetchContentArticles,
+    publishContentArticle,
+    archiveContentArticle,
+    deleteContentArticle,
+  } = contentApi(siteId);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [categoryId, setCategoryId] = useState<number>();
   const [status, setStatus] = useState<string>();
@@ -298,10 +345,11 @@ function ContentArticlesTab() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const categoriesQuery = useQuery({
-    queryKey: ["admin-content-categories", "all"],
-    queryFn: () => fetchContentCategories({ page: 1, page_size: 100 }),
-  });
+  const categoriesQuery = useTableQuery(
+    ["admin-content-categories", siteId],
+    fetchContentCategories,
+    { page: 1, page_size: 100 },
+  );
 
   const categoryOptions = useMemo(
     () =>
@@ -312,31 +360,26 @@ function ContentArticlesTab() {
     [categoriesQuery.data?.items],
   );
 
-  const articlesQuery = useQuery({
-    queryKey: [
-      "admin-content-articles",
+  const articlesQuery = useTableQuery(
+    ["admin-content-articles", siteId],
+    fetchContentArticles,
+    {
       page,
-      keyword,
-      categoryId,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+      category_id: categoryId,
       status,
-      isFeatured,
-    ],
-    queryFn: () =>
-      fetchContentArticles({
-        page,
-        page_size: 10,
-        keyword: keyword || undefined,
-        category_id: categoryId,
-        status,
-        is_featured: isFeatured,
-      }),
-  });
+      is_featured: isFeatured,
+    },
+  );
 
   const publishMutation = useMutation({
     mutationFn: publishContentArticle,
     onSuccess: () => {
       message.success(t("文章已发布"));
-      queryClient.invalidateQueries({ queryKey: ["admin-content-articles"] });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-content-articles", siteId],
+      });
     },
   });
 
@@ -344,7 +387,9 @@ function ContentArticlesTab() {
     mutationFn: archiveContentArticle,
     onSuccess: () => {
       message.success(t("文章已归档"));
-      queryClient.invalidateQueries({ queryKey: ["admin-content-articles"] });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-content-articles", siteId],
+      });
     },
   });
 
@@ -352,7 +397,9 @@ function ContentArticlesTab() {
     mutationFn: deleteContentArticle,
     onSuccess: () => {
       message.success(t("文章已删除"));
-      queryClient.invalidateQueries({ queryKey: ["admin-content-articles"] });
+      queryClient.invalidateQueries({
+        queryKey: ["admin-content-articles", siteId],
+      });
     },
   });
 
@@ -397,7 +444,9 @@ function ContentArticlesTab() {
             icon={<EditOutlined />}
             permission="system:content_article:update"
             onClick={() =>
-              navigate(`/admin/system/content/articles/${record.id}/edit`)
+              navigate(
+                `/admin/system/content/articles/${record.id}/edit?site_id=${siteId}`,
+              )
             }
           >
             {t("编辑")}
@@ -448,7 +497,8 @@ function ContentArticlesTab() {
             icon: <PlusOutlined />,
             primary: true,
             permission: "system:content_article:create",
-            onClick: () => navigate("/admin/system/content/articles/new"),
+            onClick: () =>
+              navigate(`/admin/system/content/articles/new?site_id=${siteId}`),
           },
         ]}
       />
@@ -501,12 +551,14 @@ function ContentArticlesTab() {
       </Space>
       <DataTable<ContentArticleRecord>
         columns={columns}
+        pageSource={articlesQuery.pageSource}
         dataSource={articlesQuery.data?.items ?? []}
         loading={articlesQuery.isLoading || categoriesQuery.isLoading}
         pagination={{
           current: page,
+          pageSize,
           total: articlesQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
     </Space>

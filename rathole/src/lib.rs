@@ -84,9 +84,23 @@ pub async fn run(args: Cli, shutdown_rx: broadcast::Receiver<bool>) -> Result<()
     let (shutdown_tx, _) = broadcast::channel(1);
 
     // (The join handle of the last instance, The service update channel sender)
-    let mut last_instance: Option<(tokio::task::JoinHandle<_>, mpsc::Sender<ConfigChange>)> = None;
+    let mut last_instance: Option<(
+        tokio::task::JoinHandle<Result<()>>,
+        mpsc::Sender<ConfigChange>,
+    )> = None;
 
-    while let Some(e) = cfg_watcher.event_rx.recv().await {
+    loop {
+        // A failed bind must end the managed task even if the file watcher
+        // is still running. Otherwise the UI reports a dead server as live.
+        let event = if let Some((task, _)) = &mut last_instance {
+            tokio::select! {
+                result = task => return result?,
+                change = cfg_watcher.event_rx.recv() => change,
+            }
+        } else {
+            cfg_watcher.event_rx.recv().await
+        };
+        let Some(e) = event else { break };
         match e {
             ConfigChange::General(config) => {
                 if let Some((i, _)) = last_instance {
@@ -119,6 +133,10 @@ pub async fn run(args: Cli, shutdown_rx: broadcast::Receiver<bool>) -> Result<()
     }
 
     let _ = shutdown_tx.send(true);
+    if let Some((instance, updates)) = last_instance {
+        drop(updates);
+        instance.await??;
+    }
 
     Ok(())
 }

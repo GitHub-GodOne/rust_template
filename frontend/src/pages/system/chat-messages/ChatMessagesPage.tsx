@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   CheckCircleOutlined,
   CopyOutlined,
@@ -55,6 +56,7 @@ import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
 import { reportError } from "../../../utils/diagnostics";
 import { formatBytes } from "../uploads/uploadTaskManager";
@@ -106,7 +108,12 @@ function attachmentSourceText(source: string) {
 }
 
 export function ChatMessagesPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [status, setStatus] = useState<string>();
   const [modalOpen, setModalOpen] = useState(false);
@@ -125,16 +132,16 @@ export function ChatMessagesPage() {
   const [form] = Form.useForm<ChatFormValues>();
   const queryClient = useQueryClient();
 
-  const messagesQuery = useQuery({
-    queryKey: ["admin-chat-messages", page, keyword, status],
-    queryFn: () =>
-      fetchChatMessages({
-        page,
-        page_size: 10,
-        keyword: keyword || undefined,
-        status,
-      }),
-  });
+  const messagesQuery = useTableQuery(
+    ["admin-chat-messages"],
+    fetchChatMessages,
+    {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+      status,
+    },
+  );
 
   const detailQuery = useQuery({
     queryKey: ["admin-chat-message", detailId],
@@ -547,14 +554,15 @@ export function ChatMessagesPage() {
       }
     >
       <DataTable<ChatMessageRecord>
-        loading={messagesQuery.isLoading}
+        loading={messagesQuery.isFetching}
         columns={columns}
+        pageSource={messagesQuery.pageSource}
         dataSource={messagesQuery.data?.items ?? []}
         pagination={{
           current: page,
-          pageSize: messagesQuery.data?.page_size ?? 10,
+          pageSize,
           total: messagesQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
 

@@ -1,10 +1,11 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   ApartmentOutlined,
   DeleteOutlined,
   EditOutlined,
   PlusOutlined,
 } from "@ant-design/icons";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Input, Modal, Popconfirm, Space, Switch, message } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { useState } from "react";
@@ -22,20 +23,26 @@ import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t, tData } from "../../../i18n";
 
 export function TenantsPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [editing, setEditing] = useState<TenantRecord | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [form] = Form.useForm<SaveTenantParams>();
   const queryClient = useQueryClient();
 
-  const tenantsQuery = useQuery({
-    queryKey: ["admin-tenants", page, keyword],
-    queryFn: () =>
-      fetchTenants({ page, page_size: 10, keyword: keyword || undefined }),
+  const tenantsQuery = useTableQuery(["admin-tenants"], fetchTenants, {
+    page,
+    page_size: pageSize,
+    keyword: keyword || undefined,
   });
 
   const saveMutation = useMutation({
@@ -172,12 +179,14 @@ export function TenantsPage() {
     >
       <DataTable<TenantRecord>
         columns={columns}
+        pageSource={tenantsQuery.pageSource}
         dataSource={tenantsQuery.data?.items ?? []}
-        loading={tenantsQuery.isLoading}
+        loading={tenantsQuery.isFetching}
         pagination={{
           current: page,
+          pageSize,
           total: tenantsQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
       <Modal

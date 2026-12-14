@@ -1184,8 +1184,15 @@ fn live_runs() -> &'static tokio::sync::Mutex<HashMap<i32, Arc<Notify>>> {
     LIVE.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
 }
 
-async fn find_run(db: &DatabaseConnection, id: i32) -> ApiResult<project_cli_runs::Model> {
+use crate::models::resource_visibility::{with_system_jobs, Access, Resource};
+
+async fn find_run(
+    db: &DatabaseConnection,
+    id: i32,
+    access: sea_orm::Condition,
+) -> ApiResult<project_cli_runs::Model> {
     project_cli_runs::Entity::find_by_id(id)
+        .filter(access)
         .one(db)
         .await?
         .ok_or_else(|| ApiError::not_found("运行记录不存在"))
@@ -1581,11 +1588,20 @@ pub async fn start_run(
 
 pub async fn list_runs(
     db: &DatabaseConnection,
+    actor_id: i32,
     page: u64,
     page_size: u64,
 ) -> ApiResult<PageResponse<ProjectCliRunSummary>> {
+    let access = with_system_jobs(
+        db,
+        actor_id,
+        Access::Read(actor_id, Resource::ProjectCli),
+        project_cli_runs::Column::CreatedBy,
+    )
+    .await?;
     reconcile_interrupted_runs(db).await?;
     let paginator = project_cli_runs::Entity::find()
+        .filter(access)
         .order_by_desc(project_cli_runs::Column::Id)
         .paginate(db, page_size);
     let total = paginator.num_items().await?;
@@ -1605,13 +1621,21 @@ pub async fn list_runs(
 
 pub async fn run_detail(
     db: &DatabaseConnection,
+    actor_id: i32,
     id: i32,
     after: i32,
 ) -> ApiResult<ProjectCliRunDetail> {
-    let mut run = find_run(db, id).await?;
+    let access = with_system_jobs(
+        db,
+        actor_id,
+        Access::Read(actor_id, Resource::ProjectCli),
+        project_cli_runs::Column::CreatedBy,
+    )
+    .await?;
+    let mut run = find_run(db, id, access.clone()).await?;
     if run.status == ProjectCliRunStatus::Running.as_str() {
         reconcile_interrupted_runs(db).await?;
-        run = find_run(db, id).await?;
+        run = find_run(db, id, access.clone()).await?;
     }
     let output = project_cli_run_logs::Entity::find()
         .filter(project_cli_run_logs::Column::RunId.eq(id))
@@ -1633,13 +1657,25 @@ pub async fn run_detail(
     })
 }
 
-pub async fn cancel_run(db: &DatabaseConnection, id: i32) -> ApiResult<ProjectCliRunSummary> {
+pub async fn cancel_run(
+    db: &DatabaseConnection,
+    actor_id: i32,
+    id: i32,
+) -> ApiResult<ProjectCliRunSummary> {
+    let access = with_system_jobs(
+        db,
+        actor_id,
+        Access::Owner(actor_id),
+        project_cli_runs::Column::CreatedBy,
+    )
+    .await?;
+    find_run(db, id, access.clone()).await?;
     let signal = live_runs().lock().await.get(&id).cloned();
     match signal {
         Some(cancel) => cancel.notify_one(),
         None => reconcile_interrupted_runs(db).await?,
     }
-    Ok(find_run(db, id).await?.into())
+    Ok(find_run(db, id, access.clone()).await?.into())
 }
 
 #[cfg(test)]

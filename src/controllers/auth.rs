@@ -543,6 +543,16 @@ pub async fn login(
     }
 
     let user = reset_login_failures(&ctx, &user).await?;
+    if let Some(locale) = params.locale {
+        use crate::models::ui_preferences::{self, LanguagePreference, LANGUAGE_KEY};
+        ui_preferences::save(
+            &ctx.db,
+            user.id,
+            LANGUAGE_KEY,
+            serde_json::json!(LanguagePreference { locale }).to_string(),
+        )
+        .await?;
+    }
     if let Some(ip) = client.ip.as_deref() {
         captcha::clear_failures(ip);
     }
@@ -701,6 +711,7 @@ pub async fn current(
         data_scopes.into_iter().map(Into::into).collect(),
         effective_data_scope.code().to_string(),
     );
+    response.locale = crate::models::ui_preferences::language(&ctx.db, user.id).await?;
     if options.desktop_catalog {
         let published = crate::models::system_settings::string_value(
             &ctx.db,

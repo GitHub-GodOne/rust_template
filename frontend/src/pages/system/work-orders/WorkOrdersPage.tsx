@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   CloudDownloadOutlined,
   CommentOutlined,
@@ -44,7 +45,9 @@ import { CrudPage } from "../../../components/admin/CrudPage";
 import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
+import type { ExportFormat } from "../../../utils/tableExport/workbook";
 
 const statusOptions = [
   { value: "open", label: t("待处理") },
@@ -97,7 +100,12 @@ function toPayload(values: SaveWorkOrderParams): SaveWorkOrderParams {
 }
 
 export function WorkOrdersPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [status, setStatus] = useState<string>();
   const [priority, setPriority] = useState<string>();
@@ -114,16 +122,12 @@ export function WorkOrdersPage() {
   }>();
   const queryClient = useQueryClient();
 
-  const workOrdersQuery = useQuery({
-    queryKey: ["admin-work-orders", page, keyword, status, priority],
-    queryFn: () =>
-      fetchWorkOrders({
-        page,
-        page_size: 10,
-        keyword: keyword || undefined,
-        status,
-        priority,
-      }),
+  const workOrdersQuery = useTableQuery(["admin-work-orders"], fetchWorkOrders, {
+    page,
+    page_size: pageSize,
+    keyword: keyword || undefined,
+    status,
+    priority,
   });
   const detailQuery = useQuery({
     queryKey: ["admin-work-order", detailId],
@@ -136,8 +140,11 @@ export function WorkOrdersPage() {
     queryClient.invalidateQueries({ queryKey: ["admin-work-order"] });
   };
   const exportMutation = useMutation({
-    mutationFn: () =>
-      exportWorkOrders({ keyword: keyword || undefined, status, priority }),
+    mutationFn: (format: ExportFormat) =>
+      exportWorkOrders(
+        { keyword: keyword || undefined, status, priority },
+        format,
+      ),
     onSuccess: (count) => message.success(t("已导出 {0} 条", count)),
   });
   const createMutation = useMutation({
@@ -363,7 +370,7 @@ export function WorkOrdersPage() {
                 icon: <CloudDownloadOutlined />,
                 permission: "system:work_order:export",
                 disabled: exportMutation.isPending,
-                onClick: () => exportMutation.mutate(),
+                onClick: () => exportMutation.mutate("xlsx"),
               },
             ]}
           />
@@ -371,13 +378,18 @@ export function WorkOrdersPage() {
       }
     >
       <DataTable<WorkOrderRecord>
+        exportPermission="system:work_order:export"
+        onExport={exportMutation.mutateAsync}
+        onExportAll={(format) => exportWorkOrders({}, format)}
         columns={columns}
+        pageSource={workOrdersQuery.pageSource}
         dataSource={workOrdersQuery.data?.items ?? []}
-        loading={workOrdersQuery.isLoading}
+        loading={workOrdersQuery.isFetching}
         pagination={{
           current: page,
+          pageSize,
           total: workOrdersQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
       <Modal

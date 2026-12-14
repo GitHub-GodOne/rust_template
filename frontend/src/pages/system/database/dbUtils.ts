@@ -5,6 +5,7 @@ import type {
   DbType,
 } from "../../../api/admin/dbManager";
 import { t } from "../../../i18n";
+import { saveBlob } from "../../../utils/tableExport/downloadTable";
 
 export const DB_TYPE_LABELS: Record<DbType, string> = {
   postgres: "PostgreSQL",
@@ -185,39 +186,6 @@ export function formatDuration(ms: number) {
   return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
 }
 
-function csvField(value: string) {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return /[",\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
-}
-
-function saveBlob(content: string, name: string, type: string) {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
-}
-
-/** Downloads a result set as CSV (UTF-8 with BOM, like server exports). */
-export function downloadResultCsv(
-  columns: string[],
-  rows: DbCell[][],
-  name: string,
-) {
-  const lines = [columns.map(csvField).join(",")];
-  for (const row of rows) {
-    lines.push(
-      row
-        .map((cell) => (cell === null ? "" : csvField(formatCell(cell))))
-        .join(","),
-    );
-  }
-  saveBlob(`﻿${lines.join("\r\n")}\r\n`, `${name}.csv`, "text/csv");
-}
-
 export function downloadResultJson(
   columns: string[],
   rows: DbCell[][],
@@ -226,7 +194,10 @@ export function downloadResultJson(
   const items = rows.map((row) =>
     Object.fromEntries(columns.map((column, index) => [column, row[index]])),
   );
-  saveBlob(JSON.stringify(items, null, 2), `${name}.json`, "application/json");
+  saveBlob(
+    new Blob([JSON.stringify(items, null, 2)], { type: "application/json" }),
+    `${name}.json`,
+  );
 }
 
 export type StatementRange = { from: number; to: number; text: string };

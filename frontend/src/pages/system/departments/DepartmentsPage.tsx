@@ -1,3 +1,4 @@
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   BranchesOutlined,
   DeleteOutlined,
@@ -32,11 +33,17 @@ import { CrudToolbar } from "../../../components/admin/CrudToolbar";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
+import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t, tData } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 
 export function DepartmentsPage() {
-  const [page, setPage] = useState(1);
+  const {
+    page,
+    setPage,
+    pageSize,
+    onChange: changePage,
+  } = useServerPagination();
   const [keyword, setKeyword] = useState("");
   const [editing, setEditing] = useState<DepartmentRecord | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -45,11 +52,15 @@ export function DepartmentsPage() {
   const effectiveDataScope = useAuthStore((state) => state.effectiveDataScope);
   const showTenantSelect = effectiveDataScope === "all";
 
-  const departmentsQuery = useQuery({
-    queryKey: ["admin-departments", page, keyword],
-    queryFn: () =>
-      fetchDepartments({ page, page_size: 10, keyword: keyword || undefined }),
-  });
+  const departmentsQuery = useTableQuery(
+    ["admin-departments"],
+    fetchDepartments,
+    {
+      page,
+      page_size: pageSize,
+      keyword: keyword || undefined,
+    },
+  );
   const allDepartmentsQuery = useQuery({
     queryKey: ["admin-departments-all"],
     queryFn: () => fetchDepartments({ page: 1, page_size: 100 }),
@@ -209,12 +220,14 @@ export function DepartmentsPage() {
     >
       <DataTable<DepartmentRecord>
         columns={columns}
+        pageSource={departmentsQuery.pageSource}
         dataSource={departmentsQuery.data?.items ?? []}
-        loading={departmentsQuery.isLoading}
+        loading={departmentsQuery.isFetching}
         pagination={{
           current: page,
+          pageSize,
           total: departmentsQuery.data?.total ?? 0,
-          onChange: setPage,
+          onChange: changePage,
         }}
       />
       <Modal
