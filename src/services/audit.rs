@@ -195,6 +195,12 @@ pub const FEATURES: &[AuditFeature] = &[
     ),
     feature("ssh", "SSH 管理", "运维工具", &["/api/admin/ssh"]),
     feature("vnc", "VNC 管理", "运维工具", &["/api/admin/vnc"]),
+    feature(
+        "remote_browser",
+        "远程浏览器",
+        "运维工具",
+        &["/api/admin/remote-browser"],
+    ),
     feature("rdp", "RDP 管理", "运维工具", &["/api/admin/rdp"]),
     feature(
         "remote_audio",

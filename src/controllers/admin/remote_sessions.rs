@@ -1,4 +1,4 @@
-//! 在线会话 → 远程连接: every user's SSH / VNC / RDP sessions, with forced
+//! 在线会话 → 远程连接: every user's SSH / VNC / RDP / browser sessions, with forced
 //! close. Users themselves only ever see their own sessions on those pages.
 
 #![allow(clippy::missing_errors_doc)]
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     controllers::admin::{
-        authorize, rdp, remote_audio,
+        authorize, rdp, remote_audio, remote_browser,
         sessions::{assert_target_visible, record, visible_user_ids},
         ssh, vnc,
     },
@@ -22,7 +22,7 @@ use crate::{
 
 #[derive(Debug, Clone, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct RemoteSessionRecord {
-    /// `ssh`, `vnc`, `rdp` or `audio` (远程音频).
+    /// `ssh`, `vnc`, `rdp`, `browser` or `audio` (远程音频).
     pub kind: String,
     pub id: String,
     /// The user who opened the session.
@@ -43,7 +43,7 @@ pub struct RemoteSessionRecord {
 #[derive(Debug, Deserialize, Serialize, utoipa::IntoParams, utoipa::ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct RemoteSessionQueryParams {
-    /// `ssh`, `vnc`, `rdp` or `audio`; every kind when empty.
+    /// `ssh`, `vnc`, `rdp`, `browser` or `audio`; every kind when empty.
     pub kind: Option<String>,
     /// Matches user name, email, target name or address.
     pub keyword: Option<String>,
@@ -61,6 +61,9 @@ fn sessions_of(kind: Option<&str>) -> Vec<RemoteSessionRecord> {
     if kind.is_none_or(|kind| kind == "rdp") {
         sessions.extend(rdp::remote_sessions());
     }
+    if kind.is_none_or(|kind| kind == "browser") {
+        sessions.extend(remote_browser::remote_sessions());
+    }
     if kind.is_none_or(|kind| kind == "audio") {
         sessions.extend(remote_audio::remote_sessions());
     }
@@ -71,13 +74,14 @@ fn session_not_found() -> ApiError {
     ApiError::not_found("remote session not found")
 }
 
-/// Ends every SSH, VNC, RDP and audio session of a user (disabled or
+/// Ends every SSH, VNC, RDP, browser and audio session of a user (disabled or
 /// deleted account).
 #[must_use = "returns how many sessions were closed"]
 pub fn close_user_sessions(user_id: i32) -> usize {
     ssh::close_user_sessions(user_id)
         + vnc::close_user_sessions(user_id)
         + rdp::close_user_sessions(user_id)
+        + remote_browser::close_user_sessions(user_id)
         + remote_audio::close_user_sessions(user_id)
 }
 
@@ -179,6 +183,7 @@ pub async fn close(
         "ssh" => ssh::close_remote_session(&id),
         "vnc" => vnc::close_remote_session(&id),
         "rdp" => rdp::close_remote_session(&id),
+        "browser" => remote_browser::close_remote_session(&id),
         "audio" => remote_audio::close_remote_session(&id),
         _ => None,
     }

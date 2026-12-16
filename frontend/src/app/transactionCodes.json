@@ -41,6 +41,7 @@
   "ddns": "410607",
   "http-client": "410608",
   "api-keys": "410609",
+  "remote-browser": "410611",
   "certificates": "410610",
   "dock": "410104"
 }

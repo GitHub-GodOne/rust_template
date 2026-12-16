@@ -3,7 +3,7 @@ use crate::{
     controllers::admin::authorize,
     errors::{ApiError, ApiResult},
     models::_entities::rathole_profiles,
-    responses,
+    responses::{self, ApiResponse},
     services::rathole_manager as manager,
 };
 use axum::extract::Path;
@@ -18,6 +18,8 @@ pub struct SaveProfile {
     pub mode: String,
     pub config_toml: String,
     pub enabled: Option<bool>,
+    /// 从服务端列表选择的映射端口，保存前复核其可用性。
+    pub verify_port: Option<u16>,
     pub activate_at: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -78,6 +80,98 @@ async fn validate_save(p: &SaveProfile) -> ApiResult<()> {
     crate::services::rathole_manager::validate(&p.config_toml, &p.mode)
         .await
         .map_err(|e| ApiError::bad_request(e.to_string()))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct PortQuery {
+    /// 穿透服务端的 IP 或域名，不含端口。
+    pub host: String,
+    pub control_port: u16,
+    /// tcp 或 udp。
+    pub protocol: String,
+    /// 仅用于本次控制连接的挑战应答。
+    pub token: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct PublicPort {
+    pub port: u16,
+    pub service: String,
+}
+
+async fn discover(
+    address: &str,
+    token: &str,
+    protocol: rathole::ServiceType,
+) -> ApiResult<Vec<rathole::AvailablePort>> {
+    if token.trim().is_empty() || token.len() > 4096 || token.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("连接令牌无效"));
+    }
+    rathole::available_ports(address, token, protocol)
+        .await
+        .map_err(|error| ApiError::bad_request(error.to_string()))
+}
+
+/// 查询当前令牌授权且服务端尚可绑定的映射端口。查询不会预留端口。
+#[utoipa::path(post, path="/api/admin/rathole/available-ports", tag="admin-rathole",
+    security(("bearer_auth"=[])), request_body=PortQuery,
+    responses((status=200, description="按端口排序的空闲服务",body=ApiResponse<Vec<PublicPort>>),
+              (status=400,description="地址、令牌或服务端连接无效"),
+              (status=403,description="无内网穿透管理权限")))]
+#[debug_handler]
+pub async fn available_ports(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+    Json(query): Json<PortQuery>,
+) -> ApiResult<Response> {
+    authorize(&ctx, &auth, "system:rathole:manage").await?;
+    let protocol = match query.protocol.as_str() {
+        "tcp" => rathole::ServiceType::Tcp,
+        "udp" => rathole::ServiceType::Udp,
+        _ => return Err(ApiError::bad_request("请选择 TCP 或 UDP")),
+    };
+    if query.control_port == 0 {
+        return Err(ApiError::bad_request("控制端口无效"));
+    }
+    let host = crate::services::certificates::validate_upstream_host(&query.host)
+        .map_err(ApiError::bad_request)?;
+    let address = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => std::net::SocketAddr::new(ip, query.control_port).to_string(),
+        Err(_) => format!("{host}:{}", query.control_port),
+    };
+    let ports = discover(&address, &query.token, protocol).await?;
+    Ok(responses::ok(
+        ports
+            .into_iter()
+            .map(|entry| PublicPort {
+                port: entry.port,
+                service: entry.service,
+            })
+            .collect::<Vec<_>>(),
+    ))
+}
+
+async fn verify_selected_port(params: &SaveProfile, port: u16) -> ApiResult<()> {
+    let invalid = || ApiError::bad_request("请使用单个客户端映射选择服务端端口");
+    let client = rathole::Config::from_str(&params.config_toml)
+        .map_err(|_| invalid())?
+        .client
+        .ok_or_else(invalid)?;
+    if params.mode != "client" || client.services.len() != 1 || port == 0 {
+        return Err(invalid());
+    }
+    let service = client.services.values().next().ok_or_else(invalid)?;
+    let token = service.token.as_deref().ok_or_else(invalid)?;
+    let ports = discover(&client.remote_addr, token, service.service_type).await?;
+    if !ports
+        .iter()
+        .any(|entry| entry.port == port && entry.service == service.name)
+    {
+        return Err(ApiError::bad_request(
+            "所选映射端口已被占用或不再授权，请刷新后重新选择",
+        ));
+    }
+    Ok(())
 }
 
 #[debug_handler]
@@ -177,8 +271,11 @@ async fn save(
     params: SaveProfile,
     actor: i32,
 ) -> ApiResult<Response> {
-    let _guard = manager::PROFILE_CHANGES.lock().await;
     validate_save(&params).await?;
+    if let Some(port) = params.verify_port {
+        verify_selected_port(&params, port).await?;
+    }
+    let _guard = manager::PROFILE_CHANGES.lock().await;
     let now = Utc::now().fixed_offset();
     let config = rathole_profiles::ProfileConfig {
         name: params.name.trim().to_owned(),

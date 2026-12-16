@@ -24,6 +24,7 @@ pub mod rathole_manager;
 pub mod rdp_gateway;
 pub mod realtime;
 pub mod recycle_bin;
+pub(crate) mod remote_browser;
 pub mod security_settings;
 pub mod ssh_session_host;
 pub mod static_hosting;

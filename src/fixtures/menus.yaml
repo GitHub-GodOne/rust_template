@@ -516,3 +516,14 @@
   enabled: true
   created_at: "2023-11-12T12:34:56.789Z"
   updated_at: "2023-11-12T12:34:56.789Z"
+- id: 52
+  parent_id: 43
+  title: 远程浏览器
+  path: /admin/system/remote-browser
+  icon: global
+  permission_code: system:remote_browser:list
+  sort_order: 32
+  visible: true
+  enabled: true
+  created_at: "2023-11-12T12:34:56.789Z"
+  updated_at: "2023-11-12T12:34:56.789Z"

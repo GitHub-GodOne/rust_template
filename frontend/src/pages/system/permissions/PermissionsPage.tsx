@@ -90,6 +90,7 @@ const permissionGroupLabels: Record<string, string> = {
   "system:api_key": t("API 授权"),
   "system:ssh": t("SSH 管理"),
   "system:vnc": t("VNC 管理"),
+  "system:remote_browser": t("远程浏览器"),
   "system:rdp": t("RDP 管理"),
   "system:ddns": t("IPv6 动态解析"),
   "system:certificate": t("证书与域名"),

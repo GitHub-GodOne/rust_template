@@ -13,6 +13,9 @@ import { ShortcutProvider, useShortcut } from "./shortcuts/ShortcutProvider";
 import { useRealtimeEvents } from "./useRealtimeEvents";
 import "./content-fill.css";
 
+const RemoteBrowserPage = lazy(
+  () => import("../pages/system/remote-browser/RemoteBrowserPage"),
+);
 const RdpPage = lazy(() =>
   import("../pages/system/rdp/RdpPage").then((m) => ({ default: m.RdpPage })),
 );
@@ -46,6 +49,10 @@ function AdminWorkspace() {
   const [sshPageMounted, setSshPageMounted] = useState(false);
   const [vncPageMounted, setVncPageMounted] = useState(false);
   const [rdpPageMounted, setRdpPageMounted] = useState(false);
+  const [browserMounted, setBrowserMounted] = useState(false);
+  const hasBrowserPermission = useAuthStore((state) =>
+    state.hasPermission("system:remote_browser:list"),
+  );
   const hasRdpPermission = useAuthStore((state) =>
     state.hasPermission("system:rdp:list"),
   );
@@ -88,7 +95,8 @@ function AdminWorkspace() {
   const isRdpPage = location.pathname === "/admin/system/rdp";
   const isChatPage =
     location.pathname.replace(/\/$/, "") === "/admin/system/im";
-  const isKeepAlivePage = isSshPage || isVncPage || isRdpPage;
+  const isBrowserPage = location.pathname === "/admin/system/remote-browser";
+  const isKeepAlivePage = isBrowserPage || isSshPage || isVncPage || isRdpPage;
   const {
     token: { borderRadiusLG },
   } = theme.useToken();
@@ -96,6 +104,10 @@ function AdminWorkspace() {
   useEffect(() => {
     if (isRdpPage && hasRdpPermission) setRdpPageMounted(true);
   }, [isRdpPage, hasRdpPermission]);
+
+  useEffect(() => {
+    if (isBrowserPage && hasBrowserPermission) setBrowserMounted(true);
+  }, [isBrowserPage, hasBrowserPermission]);
 
   // 远程音频 plays across pages, but not past signing out.
   useEffect(() => () => useRemoteAudioStore.getState().stop(), []);
@@ -158,6 +170,13 @@ function AdminWorkspace() {
                     <div hidden={!isVncPage}>
                       <Suspense fallback={loading}>
                         <VncPage visible={isVncPage} />
+                      </Suspense>
+                    </div>
+                  ) : null}
+                  {browserMounted && hasBrowserPermission ? (
+                    <div hidden={!isBrowserPage}>
+                      <Suspense fallback={loading}>
+                        <RemoteBrowserPage visible={isBrowserPage} />
                       </Suspense>
                     </div>
                   ) : null}

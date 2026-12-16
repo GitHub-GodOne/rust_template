@@ -69,6 +69,9 @@ export function AdminTabs() {
       return;
     }
 
+    if (targetKey === "/admin/system/remote-browser") {
+      window.dispatchEvent(new Event("remote-browser:close"));
+    }
     cache.removeQueries({
       queryKey: [
         "article-editor",

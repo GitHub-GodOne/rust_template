@@ -68,6 +68,7 @@ mod m20261204_000059_resource_visibility;
 mod m20261208_000060_rathole_activation;
 mod m20261208_000061_command_run_on_startup;
 mod m20261215_000062_blog_sites;
+mod m20261216_000063_remote_browser;
 
 pub struct Migrator;
 
@@ -138,6 +139,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261208_000060_rathole_activation::Migration),
             Box::new(m20261208_000061_command_run_on_startup::Migration),
             Box::new(m20261215_000062_blog_sites::Migration),
+            Box::new(m20261216_000063_remote_browser::Migration),
             // inject-above (do not remove this comment)
         ]
     }

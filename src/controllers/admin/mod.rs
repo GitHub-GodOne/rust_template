@@ -42,6 +42,7 @@ pub mod rathole;
 pub mod rdp;
 pub mod recycle_bin;
 pub mod remote_audio;
+pub mod remote_browser;
 pub mod remote_sessions;
 pub mod resource_visibility;
 pub mod roles;
@@ -301,6 +302,7 @@ fn operations_infrastructure_routes(routes: Routes) -> Routes {
         )
         .add("/api/admin/rathole/profiles/{id}/stop", post(rathole::stop))
         .add("/api/admin/rathole/profiles/{id}/activation", axum::routing::delete(rathole::cancel_activation))
+        .add("/api/admin/rathole/available-ports", post(rathole::available_ports))
         .add("/api/admin/rathole/validate", post(rathole::validate))
         .add("/api/admin/rathole/genkey", post(rathole::genkey))
         .add(
@@ -1016,6 +1018,19 @@ fn ssh_routes(routes: Routes) -> Routes {
 
 fn vnc_routes(routes: Routes) -> Routes {
     routes
+        .add(
+            "/api/admin/remote-browser/status",
+            get(remote_browser::status),
+        )
+        .add(
+            "/api/admin/remote-browser/install",
+            post(remote_browser::install),
+        )
+        .add(
+            "/api/admin/remote-browser/tickets",
+            post(remote_browser::ticket),
+        )
+        .add("/api/admin/remote-browser/ws", get(remote_browser::connect))
         .add("/api/admin/vnc/targets", get(vnc::targets))
         .add(
             "/api/admin/rdp/targets",

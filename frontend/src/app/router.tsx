@@ -673,6 +673,14 @@ export function AppRouter() {
             }
           />
           <Route
+            path="system/remote-browser"
+            element={
+              <RequirePermission permission="system:remote_browser:list">
+                {null}
+              </RequirePermission>
+            }
+          />
+          <Route
             path="system/rdp"
             element={
               <RequirePermission permission="system:rdp:list">

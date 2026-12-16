@@ -1,0 +1,33 @@
+name: Remote browser smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  headless:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+      - name: Build embedded frontends
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          npm --prefix frontend/journal ci
+          npm --prefix frontend/journal run build
+      - name: Verify local headless navigation and JPEG stream
+        shell: bash
+        run: |
+          unset DISPLAY WAYLAND_DISPLAY
+          cargo test --locked --lib remote_browser -- --include-ignored

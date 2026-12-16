@@ -1,6 +1,7 @@
 import { Alert, Button, Input, InputNumber, Radio, Space } from "antd";
 import { Form } from "../../../components/Form";
 import { t } from "../../../i18n";
+import { AvailablePortSelect } from "./AvailablePortSelect";
 import { maxPorts, validHost } from "./tunnelForm";
 
 function port() {
@@ -11,6 +12,7 @@ function port() {
 
 export function TunnelInputs({ server }: { server: boolean }) {
   const form = Form.useFormInstance();
+  const fromPool = Form.useWatch("portSource", form) === "pool" && !server;
   const first = Form.useWatch("firstPort", form);
   const last = Form.useWatch("lastPort", form);
   const hostRules = [
@@ -126,6 +128,17 @@ export function TunnelInputs({ server }: { server: boolean }) {
             {port()}
           </Form.Item>
         )}
+        {!server && (
+          <Form.Item name="portSource" label={t("端口来源")}>
+            <Radio.Group
+              optionType="button"
+              options={[
+                { value: "pool", label: t("选择空闲端口") },
+                { value: "manual", label: t("手动填写") },
+              ]}
+            />
+          </Form.Item>
+        )}
         <Form.Item
           name="firstPort"
           label={server ? t("起始映射端口") : t("服务端映射端口")}
@@ -150,7 +163,7 @@ export function TunnelInputs({ server }: { server: boolean }) {
             },
           ]}
         >
-          {port()}
+          {fromPool ? <AvailablePortSelect /> : port()}
         </Form.Item>
         {server && (
           <Form.Item
@@ -174,6 +187,7 @@ export function TunnelInputs({ server }: { server: boolean }) {
         )}
         {(!server || !last || last === first) && (
           <Form.Item
+            hidden={fromPool}
             name="serviceName"
             label={t("兼容已有服务名（可选）")}
             extra={t("使用端口池时留空，仅连接已有 TOML 服务时填写。")}

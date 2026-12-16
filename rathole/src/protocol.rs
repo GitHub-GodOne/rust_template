@@ -20,6 +20,7 @@ pub type Digest = [u8; HASH_WIDTH_IN_BYTES];
 pub enum Hello {
     ControlChannelHello(ProtocolVersion, Digest), // sha256sum(service name) or a nonce
     DataChannelHello(ProtocolVersion, Digest),    // token provided by CreateDataChannel
+    PortQuery(ProtocolVersion, Digest),
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -30,6 +31,7 @@ pub enum Ack {
     Ok,
     ServiceNotExist,
     AuthFailed,
+    ServiceBusy,
 }
 
 impl std::fmt::Display for Ack {
@@ -41,6 +43,7 @@ impl std::fmt::Display for Ack {
                 Ack::Ok => "Ok",
                 Ack::ServiceNotExist => "Service not exist",
                 Ack::AuthFailed => "Incorrect token",
+                Ack::ServiceBusy => "Mapping port is already in use",
             }
         )
     }
@@ -192,7 +195,7 @@ pub async fn read_hello<T: AsyncRead + AsyncWrite + Unpin>(conn: &mut T) -> Resu
                 );
             }
         }
-        Hello::DataChannelHello(v, _) => {
+        Hello::DataChannelHello(v, _) | Hello::PortQuery(v, _) => {
             if v != CURRENT_PROTO_VERSION {
                 bail!(
                     "Protocol version mismatched. Expected {}, got {}. Please update `rathole`.",

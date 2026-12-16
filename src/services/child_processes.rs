@@ -47,7 +47,19 @@ impl Drop for Tracked {
 pub fn track(child: &Child) -> Tracked {
     #[cfg(windows)]
     job::assign(child);
-    let process_id = child.id();
+    register(child.id())
+}
+
+/// The Windows browser launcher may exit after transferring its private
+/// session to a new, unelevated browser. Track that verified process instead.
+#[cfg(windows)]
+pub(crate) fn track_relaunched(pid: u32, handle: &std::os::windows::io::OwnedHandle) -> Tracked {
+    use std::os::windows::io::AsRawHandle;
+    job::assign_handle(handle.as_raw_handle());
+    register(Some(pid))
+}
+
+fn register(process_id: Option<u32>) -> Tracked {
     if let (Some(process_id), Ok(mut live)) = (process_id, live().lock()) {
         live.insert(process_id);
     }
@@ -175,10 +187,16 @@ mod job {
     /// need far longer to start than this call takes, so nothing they run
     /// starts outside the job.
     pub(super) fn assign(child: &Child) {
-        let (Some(job), Some(process)) = (job(), child.raw_handle()) else {
+        if let Some(process) = child.raw_handle() {
+            assign_handle(process);
+        }
+    }
+
+    pub(super) fn assign_handle(process: HANDLE) {
+        let Some(job) = job() else {
             return;
         };
-        // SAFETY: both handles are open; the child is not reaped before `track` returns.
+        // SAFETY: callers keep the process handle open until assignment returns.
         if unsafe { AssignProcessToJobObject(job.0, process as HANDLE) } == 0 {
             let error = std::io::Error::last_os_error();
             tracing::warn!(%error, "failed to add command process to job object");

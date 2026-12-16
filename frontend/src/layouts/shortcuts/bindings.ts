@@ -10,7 +10,7 @@ export const actions = [
   { id: "dock", label: t("展开或收起 Dock"), defaultKey: chord("D") },
   {
     id: "remoteFullscreen",
-    label: t("VNC / RDP 全屏"),
+    label: t("远程桌面与浏览器全屏"),
     defaultKey: chord("F"),
   },
   { id: "chatList", label: t("展开或收起好友列表"), defaultKey: chord("C") },

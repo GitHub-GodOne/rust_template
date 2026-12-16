@@ -1,7 +1,7 @@
 use crate::config::{Config, ServerConfig, ServerServiceConfig, ServiceType, TransportType};
 use crate::config_watcher::{ConfigChange, ServerServiceChange};
-use crate::constants::{listen_backoff, UDP_BUFFER_SIZE};
-use crate::helper::{retry_notify_with_deadline, write_and_flush};
+use crate::constants::UDP_BUFFER_SIZE;
+use crate::helper::write_and_flush;
 use crate::multi_map::MultiMap;
 use crate::protocol::Hello::{ControlChannelHello, DataChannelHello};
 use crate::protocol::{
@@ -254,8 +254,19 @@ async fn handle_connection<T: 'static + Transport>(
     server_config: Arc<ServerConfig>,
 ) -> Result<()> {
     // Read hello
-    let hello = read_hello(&mut conn).await?;
+    let hello = time::timeout(
+        Duration::from_secs(HANDSHAKE_TIMEOUT),
+        read_hello(&mut conn),
+    )
+    .await??;
     match hello {
+        Hello::PortQuery(_, query) => {
+            time::timeout(
+                Duration::from_secs(HANDSHAKE_TIMEOUT),
+                crate::ports::respond(&mut conn, query, &services),
+            )
+            .await??;
+        }
         ControlChannelHello(_, service_digest) => {
             do_control_channel_handshake(
                 conn,
@@ -315,7 +326,8 @@ async fn do_control_channel_handshake<T: 'static + Transport>(
     concat.append(&mut nonce);
 
     // Read auth
-    let protocol::Auth(d) = read_auth(&mut conn).await?;
+    let protocol::Auth(d) =
+        time::timeout(Duration::from_secs(HANDSHAKE_TIMEOUT), read_auth(&mut conn)).await??;
 
     // Validate
     let session_key = protocol::digest(&concat);
@@ -329,17 +341,19 @@ async fn do_control_channel_handshake<T: 'static + Transport>(
         );
         bail!("Service {} failed the authentication", service_name);
     } else {
+        // Binding is the atomic claim. A late second client cannot evict the
+        // current owner, even if both clients saw the same free-port snapshot.
+        let bound = match Bound::claim(&service_config).await {
+            Ok(socket) => socket,
+            Err(error) => {
+                write_and_flush(&mut conn, &bincode::serialize(&Ack::ServiceBusy)?).await?;
+                return Err(error).context("Mapping port unavailable");
+            }
+        };
         let mut h = control_channels.write().await;
-
-        // If there's already a control channel for the service, then drop the old one.
-        // Because a control channel doesn't report back when it's dead,
-        // the handle in the map could be stall, dropping the old handle enables
-        // the client to reconnect.
-        if h.remove1(&service_digest).is_some() {
-            warn!(
-                "Dropping previous control channel for service {}",
-                service_name
-            );
+        if h.get1(&service_digest).is_some() {
+            write_and_flush(&mut conn, &bincode::serialize(&Ack::ServiceBusy)?).await?;
+            bail!("Service already connected");
         }
 
         // Send ack
@@ -348,8 +362,14 @@ async fn do_control_channel_handshake<T: 'static + Transport>(
         conn.flush().await?;
 
         info!(service = %service_config.name, "Control channel established");
-        let handle =
-            ControlChannelHandle::new(conn, service_config, server_config.heartbeat_interval);
+        let handle = ControlChannelHandle::new(
+            conn,
+            service_config,
+            server_config.heartbeat_interval,
+            bound,
+            Arc::downgrade(&control_channels),
+            session_key,
+        );
 
         // Insert the new handle
         let _ = h.insert(service_digest, session_key, handle);
@@ -385,6 +405,20 @@ async fn do_data_channel_handshake<T: 'static + Transport>(
     Ok(())
 }
 
+enum Bound {
+    Tcp(TcpListener),
+    Udp(UdpSocket),
+}
+
+impl Bound {
+    async fn claim(service: &ServerServiceConfig) -> std::io::Result<Self> {
+        match service.service_type {
+            ServiceType::Tcp => TcpListener::bind(&service.bind_addr).await.map(Self::Tcp),
+            ServiceType::Udp => UdpSocket::bind(&service.bind_addr).await.map(Self::Udp),
+        }
+    }
+}
+
 pub struct ControlChannelHandle<T: Transport> {
     // Shutdown the control channel by dropping it
     _shutdown_tx: broadcast::Sender<bool>,
@@ -403,6 +437,9 @@ where
         conn: T::Stream,
         service: ServerServiceConfig,
         heartbeat_interval: u64,
+        bound: Bound,
+        channels: std::sync::Weak<RwLock<ControlChannelMap<T>>>,
+        session_key: Nonce,
     ) -> ControlChannelHandle<T> {
         // Create a shutdown channel
         let (shutdown_tx, shutdown_rx) = broadcast::channel::<bool>(1);
@@ -426,12 +463,11 @@ where
         }
 
         let shutdown_rx_clone = shutdown_tx.subscribe();
-        let bind_addr = service.bind_addr.clone();
-        match service.service_type {
-            ServiceType::Tcp => tokio::spawn(
+        match bound {
+            Bound::Tcp(listener) => tokio::spawn(
                 async move {
                     if let Err(e) = run_tcp_connection_pool::<T>(
-                        bind_addr,
+                        listener,
                         data_ch_rx,
                         data_ch_req_tx,
                         shutdown_rx_clone,
@@ -444,10 +480,10 @@ where
                 }
                 .instrument(Span::current()),
             ),
-            ServiceType::Udp => tokio::spawn(
+            Bound::Udp(listener) => tokio::spawn(
                 async move {
                     if let Err(e) = run_udp_connection_pool::<T>(
-                        bind_addr,
+                        listener,
                         data_ch_rx,
                         data_ch_req_tx,
                         shutdown_rx_clone,
@@ -475,6 +511,10 @@ where
             async move {
                 if let Err(err) = ch.run().await {
                     error!("{:#}", err);
+                }
+                // Release only this connection. A replacement may already exist.
+                if let Some(channels) = channels.upgrade() {
+                    channels.write().await.remove2(&session_key);
                 }
             }
             .instrument(Span::current()),
@@ -512,6 +552,9 @@ impl<T: Transport> ControlChannel<T> {
         // Wait for data channel requests and the shutdown signal
         loop {
             tokio::select! {
+                // The client reads commands and never writes on this stream
+                // after authentication. EOF must also release an idle port.
+                _ = self.conn.read_u8() => break,
                 val = self.data_ch_req_rx.recv() => {
                     match val {
                         Some(_) => {
@@ -545,29 +588,14 @@ impl<T: Transport> ControlChannel<T> {
 }
 
 fn tcp_listen_and_send(
-    addr: String,
+    l: TcpListener,
     data_ch_req_tx: mpsc::UnboundedSender<bool>,
     mut shutdown_rx: broadcast::Receiver<bool>,
 ) -> mpsc::Receiver<TcpStream> {
     let (tx, rx) = mpsc::channel(CHAN_SIZE);
 
     tokio::spawn(async move {
-        let l = retry_notify_with_deadline(listen_backoff(),  || async {
-            Ok(TcpListener::bind(&addr).await?)
-        }, |e, duration| {
-            error!("{:#}. Retry in {:?}", e, duration);
-        }, &mut shutdown_rx).await
-        .with_context(|| "Failed to listen for the service");
-
-        let l: TcpListener = match l {
-            Ok(v) => v,
-            Err(e) => {
-                error!("{:#}", e);
-                return;
-            }
-        };
-
-        info!("Listening at {}", &addr);
+        info!("Listening at {:?}", l.local_addr());
 
         // Retry at least every 1s
         let mut backoff = ExponentialBackoff {
@@ -624,12 +652,12 @@ fn tcp_listen_and_send(
 
 #[instrument(skip_all)]
 async fn run_tcp_connection_pool<T: Transport>(
-    bind_addr: String,
+    listener: TcpListener,
     mut data_ch_rx: mpsc::Receiver<T::Stream>,
     data_ch_req_tx: mpsc::UnboundedSender<bool>,
     shutdown_rx: broadcast::Receiver<bool>,
 ) -> Result<()> {
-    let mut visitor_rx = tcp_listen_and_send(bind_addr, data_ch_req_tx.clone(), shutdown_rx);
+    let mut visitor_rx = tcp_listen_and_send(listener, data_ch_req_tx.clone(), shutdown_rx);
     let cmd = bincode::serialize(&DataChannelCmd::StartForwardTcp).unwrap();
 
     'pool: while let Some(mut visitor) = visitor_rx.recv().await {
@@ -658,25 +686,12 @@ async fn run_tcp_connection_pool<T: Transport>(
 
 #[instrument(skip_all)]
 async fn run_udp_connection_pool<T: Transport>(
-    bind_addr: String,
+    l: UdpSocket,
     mut data_ch_rx: mpsc::Receiver<T::Stream>,
     _data_ch_req_tx: mpsc::UnboundedSender<bool>,
     mut shutdown_rx: broadcast::Receiver<bool>,
 ) -> Result<()> {
-    // TODO: Load balance
-
-    let l = retry_notify_with_deadline(
-        listen_backoff(),
-        || async { Ok(UdpSocket::bind(&bind_addr).await?) },
-        |e, duration| {
-            warn!("{:#}. Retry in {:?}", e, duration);
-        },
-        &mut shutdown_rx,
-    )
-    .await
-    .with_context(|| "Failed to listen for the service")?;
-
-    info!("Listening at {}", &bind_addr);
+    info!("Listening at {:?}", l.local_addr());
 
     let cmd = bincode::serialize(&DataChannelCmd::StartForwardUdp).unwrap();
 

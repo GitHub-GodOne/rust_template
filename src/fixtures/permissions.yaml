@@ -1315,3 +1315,17 @@
   description: 启动、停止和重启 Rathole 实例
   created_at: "2023-11-12T12:34:56.789Z"
   updated_at: "2023-11-12T12:34:56.789Z"
+- id: 189
+  name: 查看远程浏览器
+  code: system:remote_browser:list
+  group_name: system:remote_browser
+  description: 查看服务器浏览器的可用状态
+  created_at: "2023-11-12T12:34:56.789Z"
+  updated_at: "2023-11-12T12:34:56.789Z"
+- id: 190
+  name: 使用远程浏览器
+  code: system:remote_browser:connect
+  group_name: system:remote_browser
+  description: 使用服务器的网络访问网页并操作独立浏览器
+  created_at: "2023-11-12T12:34:56.789Z"
+  updated_at: "2023-11-12T12:34:56.789Z"

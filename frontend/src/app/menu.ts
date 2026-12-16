@@ -276,6 +276,13 @@ export const defaultAdminMenus: AdminMenuItem[] = [
         permission: "system:rdp:list",
       },
       {
+        key: "system-remote-browser",
+        label: t("远程浏览器"),
+        path: "/admin/system/remote-browser",
+        icon: "global",
+        permission: "system:remote_browser:list",
+      },
+      {
         key: "system-remote-audio",
         label: t("远程音频"),
         path: "/admin/system/remote-audio",

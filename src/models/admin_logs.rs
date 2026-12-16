@@ -23,6 +23,16 @@ pub struct LogInput<'a> {
 /// follows that feature's audit switch, and stops the audit middleware from
 /// adding a second, generic entry.
 pub async fn record(db: &DatabaseConnection, input: LogInput<'_>) {
+    record_with_trace(db, input, crate::middleware::access_log::request_id()).await;
+}
+
+/// WebSocket tasks outlive the HTTP request. Callers can supply their own
+/// server-generated session ID to correlate all events for that connection.
+pub(crate) async fn record_with_trace(
+    db: &DatabaseConnection,
+    input: LogInput<'_>,
+    trace: Option<String>,
+) {
     let request = crate::services::audit::current_request();
     if request.as_ref().is_some_and(|(enabled, ..)| !enabled) {
         return;
@@ -31,7 +41,7 @@ pub async fn record(db: &DatabaseConnection, input: LogInput<'_>) {
         .map(|(_, ip, user_agent, duration)| (ip, user_agent, Some(duration)))
         .unwrap_or_default();
     let log = operation_logs::ActiveModel {
-        trace_id: Set(crate::middleware::access_log::request_id()),
+        trace_id: Set(trace),
         ip: Set(ip),
         user_agent: Set(user_agent),
         duration_ms: Set(duration_ms),

@@ -31,11 +31,16 @@ const KIND_COLORS: Record<RemoteSessionKind, string> = {
   ssh: "geekblue",
   vnc: "purple",
   rdp: "cyan",
+  browser: "blue",
   audio: "orange",
 };
 
 const kindLabel = (kind: RemoteSessionKind) =>
-  kind === "audio" ? t("音频") : kind.toUpperCase();
+  kind === "browser"
+    ? t("远程浏览器")
+    : kind === "audio"
+      ? t("音频")
+      : kind.toUpperCase();
 
 const statusTag = (status: string) => {
   switch (status) {
@@ -174,6 +179,7 @@ export function RemoteSessionsView({ switcher }: { switcher: ReactNode }) {
               { value: "ssh", label: "SSH" },
               { value: "vnc", label: "VNC" },
               { value: "rdp", label: "RDP" },
+              { value: "browser", label: t("远程浏览器") },
               { value: "audio", label: t("远程音频") },
             ]}
             onChange={setKind}

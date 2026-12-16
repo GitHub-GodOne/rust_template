@@ -61,7 +61,7 @@ function address(host: string, port: number) {
   );
 }
 
-// A service name is the pairing key in native Rathole. No new wire protocol.
+// A service name is the pairing key in native Rathole.
 export function tunnelToml(mode: TunnelMode, fields: TunnelFields) {
   const server = mode === "server";
   const { firstPort, protocol, controlPort, controlHost, mappingHost, token } =

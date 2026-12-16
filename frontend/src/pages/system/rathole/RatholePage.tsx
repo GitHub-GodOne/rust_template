@@ -60,6 +60,7 @@ const clientTemplate = `[client]\nremote_addr = "example.com:2333"\ndefault_toke
 type FormValues = Omit<SaveRatholeProfile, "activate_at"> &
   TunnelFields & {
     proxy_url?: string;
+    portSource: "pool" | "manual";
     timing: "now" | "later";
     when?: Dayjs;
   };
@@ -157,6 +158,10 @@ export function RatholePage() {
         mode: v.mode,
         enabled: v.enabled,
         activate_at: v.timing === "later" ? v.when?.toISOString() : null,
+        verify_port:
+          simple && v.mode === "client" && v.portSource === "pool"
+            ? v.firstPort
+            : undefined,
         config_toml: simple
           ? tunnelToml(v.mode as TunnelMode, v)
           : applyClientProxy(v.config_toml, v.mode, v.proxy_url),
@@ -197,6 +202,8 @@ export function RatholePage() {
     form.resetFields();
     form.setFieldsValue({
       ...(fields ?? initialTunnel),
+      portSource: values ? "manual" : "pool",
+      firstPort: values ? fields?.firstPort : undefined,
       name: values?.name ?? "",
       mode: values?.mode ?? "client",
       config_toml: values?.config_toml ?? clientTemplate,
@@ -222,6 +229,10 @@ export function RatholePage() {
       const fill = () => {
         form.setFieldsValue({
           ...(fields ?? initialTunnel),
+          portSource: fields || current.mode === "server" ? "manual" : "pool",
+          firstPort:
+            fields?.firstPort ??
+            (current.mode === "server" ? initialTunnel.firstPort : undefined),
           mode: current.mode === "server" ? "server" : "client",
         });
         setSimple(true);
@@ -408,7 +419,22 @@ export function RatholePage() {
               .catch(reportFormValidation)
           }
         >
-          <Form form={form} layout="vertical">
+          <Form
+            form={form}
+            layout="vertical"
+            onValuesChange={(changed, current) => {
+              if (!simple || current.mode !== "client") return;
+              if (
+                "portSource" in changed ||
+                (current.portSource === "pool" &&
+                  ["controlHost", "controlPort", "token", "protocol"].some(
+                    (key) => key in changed,
+                  ))
+              ) {
+                form.setFieldsValue({ firstPort: undefined, serviceName: "" });
+              }
+            }}
+          >
             <Radio.Group
               value={simple}
               onChange={(e) => changeEditor(e.target.value)}
@@ -472,6 +498,12 @@ export function RatholePage() {
                           e.target.value === "server" ? "0.0.0.0" : "",
                         mappingHost: "127.0.0.1",
                         localPort: 8080,
+                        portSource:
+                          e.target.value === "client" ? "pool" : "manual",
+                        firstPort:
+                          e.target.value === "server"
+                            ? initialTunnel.firstPort
+                            : undefined,
                         lastPort: undefined,
                         serviceName: "",
                       });

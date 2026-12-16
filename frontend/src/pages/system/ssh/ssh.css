@@ -6,7 +6,7 @@
 .ssh-workspace {
 	display: flex;
 	height: calc(100dvh - var(--ssh-workspace-top, 140px) - 24px);
-	min-height: 420px;
+	min-height: min(320px, 50dvh);
 	flex-direction: column;
 }
 
@@ -41,12 +41,16 @@
 	min-height: 0;
 	flex: 1 1 auto;
 	overflow: hidden;
+	/* xterm's FitAddon measures its direct parent's full height. Reserve
+	   this gap outside that parent so the last prompt stays in view. */
+	box-sizing: border-box;
+	padding: 10px 12px 22px;
 }
 
 .ssh-workspace .ssh-terminal-host {
 	height: 100%;
 	min-height: 0;
-	padding: 10px 12px 6px;
+	padding: 0;
 }
 
 .ssh-window-bar {
@@ -249,7 +253,9 @@
    dock on this page and fill the screen, so the command bar sits at the
    bottom edge. */
 @media (min-width: 769px) {
-	body.dock-reserve.dock-pos-bottom .ssh-workspace {
+	body.dock-reserve.dock-pos-bottom .ssh-workspace,
+	body.dock-pos-bottom:has(.admin-dock.is-bottom:not(.is-preview, .is-autohide))
+		.ssh-workspace {
 		height: calc(
 			100dvh -
 			var(--ssh-workspace-top, 140px) -
@@ -415,6 +421,10 @@
 	font-size: 12px;
 }
 
+.ssh-commands-drawer .ant-drawer-body {
+	padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+}
+
 /* Full-screen editor for long command bar input. */
 .ssh-command-editor .ant-drawer-body {
 	display: flex;
@@ -546,8 +556,8 @@ textarea.ssh-command-input {
 		display: none;
 	}
 
-	.ssh-workspace .ssh-terminal-host {
-		padding: 6px 6px 4px;
+	.ssh-workspace .ssh-terminal-stage {
+		padding: 6px 6px 16px;
 	}
 
 	/* Keys and the command bar sit right above the on-screen keyboard. */
@@ -587,7 +597,7 @@ textarea.ssh-command-input {
 		display: flex;
 		gap: 8px;
 		flex: 0 0 auto;
-		padding: 8px 8px max(8px, env(safe-area-inset-bottom));
+		padding: 8px 8px calc(12px + env(safe-area-inset-bottom, 0px));
 		background: #11110f;
 		border-top: 1px solid #292824;
 	}

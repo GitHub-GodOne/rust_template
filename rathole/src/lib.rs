@@ -4,7 +4,10 @@ mod config_watcher;
 mod constants;
 mod helper;
 mod multi_map;
+mod ports;
 mod protocol;
+pub use config::ServiceType;
+pub use ports::{available_ports, AvailablePort};
 mod transport;
 
 pub use cli::Cli;

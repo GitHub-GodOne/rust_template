@@ -221,3 +221,50 @@ async fn rdp_connections_are_listed_per_user() {
     })
     .await;
 }
+
+#[tokio::test]
+#[serial]
+async fn remote_browser_status_and_connect_are_separate_permissions() {
+    request::<App, _, _>(|request, ctx| async move {
+        seed::<App>(&ctx).await.unwrap();
+        let admin_token = login_token(&request, "admin@example.com", "1234").await;
+        let admin = prepare_data::auth_header(&admin_token);
+        prepare_data::confirm_password(&request, &admin_token, "1234").await;
+        let status = "/api/admin/remote-browser/status";
+        let tickets = "/api/admin/remote-browser/tickets";
+        let email = "browser-viewer@example.com";
+        create_user(&request, &admin, email, &[2]).await;
+        let viewer_token = login_token(&request, email, "Remote123pass").await;
+        let viewer = prepare_data::auth_header(&viewer_token);
+        prepare_data::confirm_password(&request, &viewer_token, "Remote123pass").await;
+        let denied = request
+            .get(status)
+            .add_header(viewer.0.clone(), viewer.1.clone())
+            .await;
+        assert_eq!(denied.status_code(), 403);
+
+        // Fixture permission 189 only allows inspecting the server environment.
+        let granted = request
+            .put("/api/admin/roles/2/permissions")
+            .add_header(admin.0.clone(), admin.1.clone())
+            .json(&json!({ "permission_ids": [189] }))
+            .await;
+        assert_eq!(granted.status_code(), 200, "{}", granted.text());
+        let listed = get_json(&request, status, &viewer).await;
+        assert_eq!(listed["data"]["platform"], std::env::consts::OS);
+        assert!(listed["data"]["available"].is_boolean());
+        assert!(listed["data"].get("path").is_none());
+        assert!(listed["data"]["install_package"].is_null());
+        assert_eq!(listed["data"]["installing"], false);
+        let denied = request
+            .post("/api/admin/remote-browser/install")
+            .add_header(viewer.0.clone(), viewer.1.clone())
+            .await;
+        assert_eq!(denied.status_code(), 403);
+        let denied = request.post(tickets).add_header(viewer.0, viewer.1).await;
+        assert_eq!(denied.status_code(), 403);
+        let sessions = get_json(&request, "/api/admin/sessions/remote?kind=browser", &admin).await;
+        assert_eq!(sessions["data"], json!([]));
+    })
+    .await;
+}

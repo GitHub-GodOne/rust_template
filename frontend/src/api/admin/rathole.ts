@@ -16,6 +16,7 @@ export type RatholeProfile = {
   updated_at: string;
 };
 export type SaveRatholeProfile = {
+  verify_port?: number;
   name: string;
   mode: string;
   config_toml: string;
@@ -76,4 +77,19 @@ export async function generateRatholeKeypair(curve = "x25519") {
 
 export async function cancelRatholeActivation(id: number) {
   await apiClient.delete(`/admin/rathole/profiles/${id}/activation`);
+}
+
+export type AvailablePort = { port: number; service: string };
+
+export async function fetchAvailablePorts(query: {
+  host: string;
+  control_port: number;
+  protocol: "tcp" | "udp";
+  token: string;
+}) {
+  const response = await apiClient.post<ApiResponse<AvailablePort[]>>(
+    "/admin/rathole/available-ports",
+    query,
+  );
+  return unwrap(response.data);
 }

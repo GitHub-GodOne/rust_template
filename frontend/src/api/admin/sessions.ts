@@ -30,7 +30,7 @@ export async function revokeUserSessions(userId: number) {
   return unwrap(response.data).revoked;
 }
 
-export type RemoteSessionKind = "ssh" | "vnc" | "rdp" | "audio";
+export type RemoteSessionKind = "ssh" | "vnc" | "rdp" | "browser" | "audio";
 
 export type RemoteSessionRecord = {
   kind: RemoteSessionKind;
