@@ -20,6 +20,13 @@ import { getBrowserStatus } from "../../../api/admin/remoteBrowser";
 import { t } from "../../../i18n";
 import { useShortcut } from "../../../layouts/shortcuts/ShortcutProvider";
 import { useAuthStore } from "../../../stores/auth";
+import {
+  BrowserActions,
+  BrowserDialog,
+  BrowserTabs,
+  DesktopAccess,
+  useWorkspace,
+} from "./BrowserControls";
 import { useBrowserSession } from "./useBrowserSession";
 import { normalizeAddress } from "./viewer";
 import "./browser.css";
@@ -61,6 +68,11 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
   const root = useRef<HTMLElement>(null);
   const live = phase === "connected";
   const starting = phase === "connecting";
+  useEffect(() => {
+    if (!visible || !live) return;
+    document.body.classList.add("rb-viewer-open");
+    return () => document.body.classList.remove("rb-viewer-open");
+  }, [visible, live]);
   const status = useQuery({
     queryKey: ["remote-browser-status"],
     queryFn: getBrowserStatus,
@@ -70,9 +82,17 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
       visible && !starting && query.state.data?.installing ? 2500 : false,
   });
   const host = status.data;
+  const workspace = useWorkspace(
+    session,
+    visible,
+    canConnect,
+    !!host?.available,
+  );
+  const desktop = workspace.settings?.cdp === false;
   const setup = !live && !host?.available && !!host?.install_package;
   const installing = !live && (host?.installing || (starting && setup));
-  const blocked = !canConnect || (!live && !host?.available && !setup);
+  const blocked =
+    !canConnect || desktop || (!live && !host?.available && !setup);
   const refreshInstall = async () => {
     const result = await status.refetch({ throwOnError: true });
     if (!result.data) throw new Error("Missing browser status");
@@ -237,6 +257,13 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
         full ? "rb-full" : "",
       ].join(" ")}
     >
+      {canConnect && (
+        <div className={live ? "rb-strip" : "rb-strip rb-strip-idle"}>
+          {live && <BrowserTabs session={session} />}
+          <BrowserActions workspace={workspace} />
+        </div>
+      )}
+      <BrowserDialog workspace={workspace} container={root.current} />
       {live ? (
         <div className="rb-tools" role="toolbar" aria-label={t("浏览器工具栏")}>
           <Tool
@@ -292,7 +319,10 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
                 {host?.browser ? ` · ${host.browser}` : ""}
               </div>
             )}
-            {!status.isLoading &&
+            {desktop ? (
+              <DesktopAccess />
+            ) : (
+              !status.isLoading &&
               (installing ? (
                 <output className="rb-connecting">
                   <Spin size="small" />
@@ -326,7 +356,8 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
                 />
               ) : (
                 address
-              ))}
+              ))
+            )}
             {setup && !installing && canConnect && (
               <>
                 <p>
@@ -349,7 +380,18 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
               !blocked &&
               !setup &&
               !installing && (
-                <p>{t("使用服务器网络访问网页，断开后清除本次浏览数据。")}</p>
+                <>
+                  <p>
+                    {workspace.settings?.clear_on_disconnect
+                      ? t("使用服务器网络访问网页，断开后清除本次浏览数据。")
+                      : t("断开后保留浏览数据，可从浏览器列表继续访问。")}
+                  </p>
+                  {!!workspace.instances.length && (
+                    <Button onClick={() => workspace.show("instances")}>
+                      {t("查看我的浏览器")}
+                    </Button>
+                  )}
+                </>
               )
             )}
             {banner}

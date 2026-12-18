@@ -268,3 +268,75 @@ async fn remote_browser_status_and_connect_are_separate_permissions() {
     })
     .await;
 }
+
+#[tokio::test]
+#[serial]
+async fn browser_settings_and_instances_are_scoped_to_the_authenticated_account() {
+    request::<App, _, _>(|request, ctx| async move {
+        seed::<App>(&ctx).await.unwrap();
+        let token = login_token(&request, "admin@example.com", "1234").await;
+        let admin = prepare_data::auth_header(&token);
+        prepare_data::confirm_password(&request, &token, "1234").await;
+        let email = "browser-settings@example.com";
+        create_user(&request, &admin, email, &[2]).await;
+        let token = login_token(&request, email, "Remote123pass").await;
+        let member = prepare_data::auth_header(&token);
+        prepare_data::confirm_password(&request, &token, "Remote123pass").await;
+        let workspace = "/api/admin/remote-browser/workspace";
+        let prefs = "/api/admin/remote-browser/settings";
+        let default = json!({"restore":true,"cdp":true,"clear_on_disconnect":false});
+        let grant = |ids: Vec<i32>| {
+            request
+                .put("/api/admin/roles/2/permissions")
+                .add_header(admin.0.clone(), admin.1.clone())
+                .json(&json!({"permission_ids":ids}))
+        };
+        assert_eq!(grant(vec![189]).await.status_code(), 200);
+        let denied = request
+            .get(workspace)
+            .add_header(member.0.clone(), member.1.clone())
+            .await;
+        assert_eq!(denied.status_code(), 403);
+        assert_eq!(grant(vec![189, 190]).await.status_code(), 200);
+        assert_eq!(
+            get_json(&request, workspace, &member).await["data"]["settings"],
+            default
+        );
+        let saved = request
+            .put(prefs)
+            .add_header(member.0.clone(), member.1.clone())
+            .json(&json!({"restore":true,"cdp":false,"clear_on_disconnect":true}))
+            .await;
+        assert_eq!(saved.status_code(), 200, "{}", saved.text());
+        assert_eq!(
+            get_json(&request, workspace, &member).await["data"]["settings"],
+            json!({"restore":false,"cdp":false,"clear_on_disconnect":true})
+        );
+        assert_eq!(
+            get_json(&request, workspace, &admin).await["data"]["settings"],
+            default
+        );
+        let disabled = request
+            .post("/api/admin/remote-browser/tickets")
+            .add_header(member.0.clone(), member.1.clone())
+            .await;
+        assert_eq!(disabled.status_code(), 400);
+        let stopped = request
+            .post(&format!(
+                "/api/admin/remote-browser/instances/{}/close",
+                uuid::Uuid::new_v4()
+            ))
+            .add_header(member.0.clone(), member.1.clone())
+            .await;
+        assert_eq!(stopped.status_code(), 404);
+        let unknown = request
+            .delete(&format!(
+                "/api/admin/remote-browser/instances/{}",
+                uuid::Uuid::new_v4()
+            ))
+            .add_header(member.0, member.1)
+            .await;
+        assert_eq!(unknown.status_code(), 404);
+    })
+    .await;
+}

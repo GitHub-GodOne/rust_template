@@ -9,7 +9,10 @@ import { t } from "../../../i18n";
 import { type Send, bindViewer, framePainter, viewport } from "./viewer";
 
 type Phase = "idle" | "connecting" | "connected";
+export type RemoteTab = { id: string; title: string; url: string };
 type Status =
+  | { type: "instance"; id: string }
+  | { type: "tabs"; active: string; tabs: RemoteTab[] }
   | { type: "location"; url: string; back: boolean; forward: boolean }
   | { type: "ready" }
   | { type: "loading"; active: boolean }
@@ -25,8 +28,12 @@ function describe(code: string) {
       return t("远程浏览器不支持选择服务器文件");
     case "dialog":
       return t("已取消网页弹出的对话框");
+    case "replaced":
+      return t("已在其他窗口接管此浏览器");
+    case "tab_limit":
+      return t("每个浏览器最多打开 16 个标签页");
     case "idle":
-      return t("长时间未操作，远程浏览器已关闭");
+      return t("长时间未操作，已断开连接");
     case "revoked":
       return t("连接已被关闭或登录已失效");
     case "launch":
@@ -55,6 +62,10 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
+  const [tabs, setTabs] = useState<RemoteTab[]>([]);
+  const [instance, setInstance] = useState<string>();
+  const [activeTab, setActiveTab] = useState("");
+  const currentTab = useRef("");
   const [address, setAddress] = useState("");
   const [history, setHistory] = useState({ back: false, forward: false });
   const [secure, setSecure] = useState(false);
@@ -75,6 +86,10 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
     painter.current?.dispose();
     painter.current = undefined;
     keyboard.current?.blur();
+    currentTab.current = "";
+    setActiveTab("");
+    setInstance(undefined);
+    setTabs([]);
   }, []);
   const disconnect = useCallback(
     (reason = "") => {
@@ -140,94 +155,132 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
     };
   }, [phase, visible, send]);
 
-  const navigate = async (
-    target: string,
-    refreshInstall?: () => Promise<BrowserStatus>,
-  ) => {
-    setNotice("");
-    editing.current = false;
-    setAddress(target);
-    url.current = target;
-    setSecure(false);
-    if (phase === "connected") {
-      send({ type: "navigate", url: target });
-      return;
-    }
-    if (phase === "connecting" || !canConnect) return;
-    const current = ++generation.current;
-    setPhase("connecting");
-    try {
-      if (refreshInstall) {
-        await installBrowser();
-        if (current !== generation.current) return;
-        let status = await refreshInstall();
-        while (status.installing && current === generation.current) {
-          await new Promise((resolve) => window.setTimeout(resolve, 2000));
+  const connect = useCallback(
+    async (
+      target: string,
+      refreshInstall?: () => Promise<BrowserStatus>,
+      instanceId?: string,
+    ) => {
+      if (!canConnect) return;
+      reset();
+      setNotice("");
+      editing.current = false;
+      setAddress(target);
+      url.current = target;
+      setSecure(false);
+      const current = ++generation.current;
+      setPhase("connecting");
+      try {
+        if (refreshInstall) {
+          await installBrowser();
           if (current !== generation.current) return;
-          status = await refreshInstall();
-        }
-        if (current !== generation.current) return;
-        if (!status.available || !target) {
-          setPhase("idle");
-          return;
-        }
-      }
-      const result = await browserTicket();
-      if (generation.current !== current || !canvas.current) return;
-      const ws = openBrowserSocket(result.ticket);
-      socket.current = ws;
-      painter.current = framePainter(canvas.current);
-      timer.current = window.setTimeout(
-        () => disconnect(describe("startup_timeout")),
-        30000,
-      );
-      ws.onclose = () => {
-        if (socket.current === ws) disconnect(describe("closed"));
-      };
-      ws.onmessage = (event) => {
-        if (socket.current !== ws) return;
-        if (event.data instanceof Blob) {
-          painter.current?.show(event.data);
-          return;
-        }
-        const msg = JSON.parse(event.data) as Status;
-        switch (msg.type) {
-          case "ready": {
-            window.clearTimeout(timer.current);
-            setPhase("connected");
-            const size = canvas.current && viewport(canvas.current);
-            if (size) send(size);
-            send({ type: "navigate", url: target });
-            break;
+          let status = await refreshInstall();
+          while (status.installing && current === generation.current) {
+            await new Promise((resolve) => window.setTimeout(resolve, 2000));
+            if (current !== generation.current) return;
+            status = await refreshInstall();
           }
-          case "location":
-            url.current = msg.url;
-            setSecure(msg.url.startsWith("https://"));
-            if (!editing.current) setAddress(msg.url);
-            setHistory({ back: msg.back, forward: msg.forward });
-            break;
-          case "loading":
-            setLoading(msg.active);
-            break;
-          case "notice":
-            setNotice(describe(msg.code));
-            break;
-          case "end":
-            disconnect(
-              describe(msg.code) + (msg.reference ? ` · ${msg.reference}` : ""),
-            );
-            break;
+          if (current !== generation.current) return;
+          if (!status.available || !target) {
+            setPhase("idle");
+            return;
+          }
         }
-      };
-    } catch {
-      // The API client handles authorization and password confirmation errors.
-      if (current === generation.current) {
-        reset();
-        setPhase("idle");
+        const result = await browserTicket(instanceId);
+        if (generation.current !== current || !canvas.current) return;
+        const ws = openBrowserSocket(result.ticket);
+        socket.current = ws;
+        painter.current = framePainter(canvas.current);
+        timer.current = window.setTimeout(
+          () => disconnect(describe("startup_timeout")),
+          30000,
+        );
+        ws.onclose = () => {
+          if (socket.current === ws) disconnect(describe("closed"));
+        };
+        ws.onmessage = (event) => {
+          if (socket.current !== ws) return;
+          if (event.data instanceof Blob) {
+            painter.current?.show(event.data);
+            return;
+          }
+          const msg = JSON.parse(event.data) as Status;
+          switch (msg.type) {
+            case "instance":
+              setInstance(msg.id);
+              break;
+            case "tabs": {
+              setTabs(msg.tabs);
+              if (currentTab.current !== msg.active) {
+                currentTab.current = msg.active;
+                setActiveTab(msg.active);
+                const active = msg.tabs.find((tab) => tab.id === msg.active);
+                const value = active?.url ?? "";
+                url.current = value;
+                editing.current = false;
+                setAddress(value);
+                setSecure(value.startsWith("https://"));
+                setHistory({ back: false, forward: false });
+                setLoading(false);
+                painter.current?.dispose();
+                if (canvas.current)
+                  painter.current = framePainter(canvas.current);
+              }
+              break;
+            }
+            case "ready": {
+              window.clearTimeout(timer.current);
+              setPhase("connected");
+              const size = canvas.current && viewport(canvas.current);
+              if (size) send(size);
+              if (target) send({ type: "navigate", url: target });
+              break;
+            }
+            case "location":
+              url.current = msg.url;
+              setSecure(msg.url.startsWith("https://"));
+              if (!editing.current) setAddress(msg.url);
+              setHistory({ back: msg.back, forward: msg.forward });
+              break;
+            case "loading":
+              setLoading(msg.active);
+              break;
+            case "notice":
+              setNotice(describe(msg.code));
+              break;
+            case "end":
+              disconnect(
+                describe(msg.code) +
+                  (msg.reference ? ` · ${msg.reference}` : ""),
+              );
+              break;
+          }
+        };
+      } catch {
+        // The API client handles authorization and password confirmation errors.
+        if (current === generation.current) {
+          reset();
+          setPhase("idle");
+        }
       }
+    },
+    [canConnect, disconnect, reset, send],
+  );
+  function navigate(target: string, install?: () => Promise<BrowserStatus>) {
+    if (phase === "connected") {
+      editing.current = false;
+      setNotice("");
+      setAddress(target);
+      send({ type: "navigate", url: target });
+    } else if (phase === "idle") {
+      void connect(target, install);
     }
-  };
+  }
   return {
+    tabs,
+    instance,
+    activeTab,
+    connect,
     canvas,
     keyboard,
     phase,

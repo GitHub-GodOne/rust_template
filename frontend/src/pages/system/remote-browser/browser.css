@@ -188,6 +188,13 @@
 	transform: translateX(-50%);
 	box-shadow: 0 2px 15px #0001;
 }
+body.rb-viewer-open .admin-content {
+	animation: none;
+	transform: none;
+}
+body.rb-viewer-open :is(.admin-dock, .admin-dock-hotzone, .admin-dock-reveal) {
+	display: none !important;
+}
 .remote-browser.rb-full,
 .remote-browser:fullscreen {
 	position: fixed;
@@ -199,6 +206,12 @@
 	border-radius: 0;
 }
 @media (max-width: 767px) {
+	body.rb-viewer-open :is(.admin-header, .admin-tabs-bar) {
+		display: none !important;
+	}
+	body.rb-viewer-open .admin-content-shell {
+		overflow: hidden;
+	}
 	.remote-browser.rb-live {
 		position: fixed;
 		inset: var(--rb-top, 0px) 0 auto;
@@ -247,5 +260,171 @@
 	.rb-tools .rb-address {
 		flex-basis: auto;
 		order: 0;
+	}
+}
+
+.rb-strip,
+.rb-actions,
+.rb-tab,
+.rb-tabs,
+.rb-tab button,
+.rb-desktop,
+.rb-dialog-footer,
+.rb-instances-summary,
+.rb-instance,
+.rb-instance-actions,
+.rb-confirm,
+.rb-options label {
+	display: flex;
+	align-items: center;
+}
+.rb-strip {
+	gap: 4px;
+	padding: 4px 8px 0;
+	flex: none;
+	background: #eef3fa;
+	min-width: 0;
+}
+.rb-strip-idle {
+	justify-content: flex-end;
+	background: #f2f7ff;
+	padding-bottom: 4px;
+}
+.rb-actions {
+	margin-left: auto;
+	gap: 2px;
+	flex: none;
+}
+.rb-actions .ant-btn,
+.rb-strip > .ant-btn {
+	height: 36px;
+	min-width: 36px;
+	color: var(--rb-ink);
+	border-radius: 10px;
+}
+.rb-actions .ant-btn:hover {
+	background: #e1eafa;
+}
+.rb-tabs {
+	min-width: 0;
+	gap: 3px;
+	overflow-x: auto;
+	scrollbar-width: thin;
+	overscroll-behavior-x: contain;
+}
+.rb-tab {
+	border-radius: 10px 10px 0 0;
+	min-width: 128px;
+	width: 186px;
+	max-width: 26vw;
+	color: var(--rb-muted);
+}
+.rb-tab.active {
+	background: white;
+	color: var(--rb-ink);
+	font-weight: 500;
+}
+.rb-tab:not(.active):hover {
+	background: #e4eaf4;
+}
+.rb-tab button {
+	color: inherit;
+	border: none;
+	background: none;
+	cursor: pointer;
+	justify-content: center;
+	font: inherit;
+	font-size: 13px;
+	padding: 0 9px;
+	height: 36px;
+}
+.rb-tab button[role="tab"] {
+	flex: 1;
+	min-width: 0;
+	gap: 7px;
+	justify-content: flex-start;
+}
+.rb-tab button[role="tab"] span:last-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.rb-tab.active .anticon-global {
+	color: var(--rb-accent);
+}
+.rb-tab button:last-child:hover {
+	color: #c33;
+}
+.rb-tab button:focus-visible {
+	outline: 2px solid #719dfb;
+	outline-offset: -2px;
+}
+.rb-desktop,
+.rb-dialog-footer,
+.rb-instance-actions,
+.rb-confirm {
+	gap: 8px;
+	flex-wrap: wrap;
+}
+.rb-desktop {
+	justify-content: center;
+}
+.rb-dialog-footer,
+.rb-confirm {
+	justify-content: flex-end;
+}
+.rb-dialog-footer {
+	margin-top: 18px;
+}
+.rb-list {
+	max-height: 55dvh;
+	overflow-y: auto;
+}
+.rb-instance,
+.rb-options label,
+.rb-instances-summary {
+	padding: 15px 0;
+	gap: 10px;
+	justify-content: space-between;
+	border-bottom: 1px solid #ebeff5;
+}
+.rb-instance {
+	flex-wrap: wrap;
+}
+.rb-instance-actions {
+	margin-left: auto;
+}
+.rb-options small,
+.rb-instance small {
+	display: block;
+	font-size: 12px;
+	color: #61728b;
+	line-height: 1.6;
+	margin-top: 4px;
+}
+.rb-confirm {
+	width: 100%;
+	font-size: 13px;
+}
+.rb-confirm > span {
+	margin-right: auto;
+}
+@media (max-width: 767px) {
+	.rb-strip {
+		padding-inline: 4px;
+	}
+	.rb-tab {
+		min-width: 158px;
+	}
+	.rb-strip .ant-btn,
+	.rb-tab button,
+	.rb-options .ant-btn,
+	.rb-instance .ant-btn {
+		min-width: 44px;
+		height: 44px;
+	}
+	.rb-actions .ant-btn {
+		padding: 0 7px;
+		gap: 4px;
 	}
 }

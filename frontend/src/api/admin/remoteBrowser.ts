@@ -26,11 +26,57 @@ export async function installBrowser() {
   );
 }
 
-export async function browserTicket() {
+export interface BrowserSettings {
+  cdp: boolean;
+  restore: boolean;
+  clear_on_disconnect: boolean;
+}
+
+export interface BrowserInstance {
+  id: string;
+  status: "starting" | "connected" | "detached" | "closing" | "saved";
+  last_active_at: string;
+  tabs: number;
+}
+export type BrowserWorkspace = {
+  settings: BrowserSettings;
+  instances: BrowserInstance[];
+};
+
+export async function getWorkspace() {
+  return unwrap(
+    (await apiClient.get<ApiResponse<BrowserWorkspace>>(`${root}/workspace`))
+      .data,
+  );
+}
+
+export async function saveBrowserSettings(settings: BrowserSettings) {
+  return unwrap(
+    (
+      await apiClient.put<ApiResponse<BrowserSettings>>(
+        `${root}/settings`,
+        settings,
+      )
+    ).data,
+  );
+}
+
+export async function closeBrowser({
+  id,
+  erase,
+}: { id: string; erase: boolean }) {
+  const path = `${root}/instances/${encodeURIComponent(id)}`;
+  if (erase) await apiClient.delete(path);
+  else await apiClient.post(`${path}/close`);
+}
+
+export async function browserTicket(instance?: string) {
   return unwrap(
     (
       await apiClient.post<ApiResponse<{ ticket: string; expires_at: string }>>(
         `${root}/tickets`,
+        null,
+        { params: { instance_id: instance } },
       )
     ).data,
   );

@@ -1030,6 +1030,22 @@ fn vnc_routes(routes: Routes) -> Routes {
             "/api/admin/remote-browser/tickets",
             post(remote_browser::ticket),
         )
+        .add(
+            "/api/admin/remote-browser/workspace",
+            get(remote_browser::workspace),
+        )
+        .add(
+            "/api/admin/remote-browser/settings",
+            axum::routing::put(remote_browser::save_settings),
+        )
+        .add(
+            "/api/admin/remote-browser/instances/{id}/close",
+            post(remote_browser::close_instance),
+        )
+        .add(
+            "/api/admin/remote-browser/instances/{id}",
+            axum::routing::delete(remote_browser::remove_instance),
+        )
         .add("/api/admin/remote-browser/ws", get(remote_browser::connect))
         .add("/api/admin/vnc/targets", get(vnc::targets))
         .add(

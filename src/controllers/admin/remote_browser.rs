@@ -1,5 +1,13 @@
-//! Remote browser sessions belong to one authenticated web login.
+//! Viewer tickets belong to one authenticated login. Instances belong to an account.
 #![allow(clippy::missing_errors_doc)]
+pub(crate) mod instances;
+pub(crate) use instances::shutdown;
+pub use instances::{
+    close_instance, remove_instance, save_settings, workspace, BrowserInstance, BrowserSettings,
+    BrowserWorkspace, TicketOptions,
+};
+pub(super) use instances::{close_remote_session, close_user_sessions, remote_sessions};
+
 use super::{authorize, remote_sessions::RemoteSessionRecord, require_remote_reauth, SessionExt};
 use crate::{
     errors::{ApiError, ApiResult},
@@ -52,47 +60,14 @@ pub struct BrowserTicket {
 
 struct Login {
     user_id: i32,
-    pid: String,
+    pid: Uuid,
+    instance_id: Option<Uuid>,
     sid: String,
     expires: DateTime<Utc>,
 }
 static TICKETS: LazyLock<Mutex<HashMap<String, Login>>> = LazyLock::new(Mutex::default);
-struct Live {
-    info: RemoteSessionRecord,
-    stop: watch::Sender<bool>,
-}
-static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(Mutex::default);
-
 fn busy() -> ApiError {
     ApiError::internal("远程浏览器状态不可用")
-}
-
-pub(super) fn remote_sessions() -> Vec<RemoteSessionRecord> {
-    LIVE.lock()
-        .map(|items| items.values().map(|v| v.info.clone()).collect())
-        .unwrap_or_default()
-}
-pub(super) fn close_remote_session(id: &str) -> Option<RemoteSessionRecord> {
-    let mut items = LIVE.lock().ok()?;
-    let live = items.get_mut(id)?;
-    live.stop.send_replace(true);
-    live.info.status = "closed".into();
-    Some(live.info.clone())
-}
-pub(super) fn close_user_sessions(user_id: i32) -> usize {
-    if let Ok(mut tickets) = TICKETS.lock() {
-        tickets.retain(|_, session| session.user_id != user_id);
-    }
-    LIVE.lock().map_or(0, |items| {
-        items
-            .values()
-            .filter(|s| s.info.user_id == user_id)
-            .map(|s| {
-                s.stop.send_replace(true);
-                1
-            })
-            .sum()
-    })
 }
 
 /// 查看服务器的浏览器环境，不启动进程，不返回二进制文件路径。
@@ -198,10 +173,11 @@ pub async fn install(
     Ok(responses::ok(browser_status(true)))
 }
 
-/// 申请临时浏览器连接，需要网页登录、查看及使用权限，并遵守远程二次验证设置。
-#[utoipa::path(post,path="/api/admin/remote-browser/tickets",tag="admin-remote-browser",security(("bearer_auth"=[])),
+/// 新建或恢复本人浏览器，需要网页登录、查看及使用权限，并遵守远程二次验证设置。
+#[utoipa::path(post,path="/api/admin/remote-browser/tickets",tag="admin-remote-browser",params(TicketOptions),security(("bearer_auth"=[])),
 responses((status=200,body=ApiResponse<BrowserTicket>),(status=400,description="未安装浏览器或运行账号不支持沙箱"),(status=403,description="无权限、未登录或需要再次确认密码")))]
 pub async fn ticket(
+    Query(options): Query<TicketOptions>,
     auth: auth::JWT,
     State(ctx): State<AppContext>,
     session: SessionExt,
@@ -220,11 +196,7 @@ pub async fn ticket(
             "服务器未安装可用浏览器，请安装 Chromium、Chrome 或 Edge，或设置 REMOTE_BROWSER_BIN",
         ));
     }
-    // Give the user an actionable HTTP error before attempting a WebSocket upgrade.
-    {
-        let sessions = LIVE.lock().map_err(|_| busy())?;
-        check_capacity(&sessions, user.id)?;
-    }
+    instances::preflight(&ctx, user.id, user.pid, options.instance_id).await?;
     browser::prepare_account().await.map_err(|err| {
         tracing::warn!(user_id=user.id, reason=%err, "remote browser account unavailable");
         ApiError::bad_request(format!("无法准备浏览器专用账号，{err}"))
@@ -241,7 +213,8 @@ pub async fn ticket(
         Login {
             user_id: user.id,
             sid: session.sid.clone(),
-            pid: user.pid.to_string(),
+            pid: user.pid,
+            instance_id: options.instance_id,
             expires,
         },
     );
@@ -252,7 +225,7 @@ pub async fn ticket(
 }
 
 async fn validate(ctx: &AppContext, login: &Login) -> ApiResult<()> {
-    let current = user_sessions::validate(&ctx.db, &login.sid, &login.pid).await?;
+    let current = user_sessions::validate(&ctx.db, &login.sid, &login.pid.to_string()).await?;
     if !current.is_some_and(|s| s.user_id == login.user_id) {
         return Err(ApiError::unauthorized("登录已过期"));
     }
@@ -261,51 +234,8 @@ async fn validate(ctx: &AppContext, login: &Login) -> ApiResult<()> {
     Ok(())
 }
 
-struct Registration(String);
-impl Drop for Registration {
-    fn drop(&mut self) {
-        if let Ok(mut sessions) = LIVE.lock() {
-            sessions.remove(&self.0);
-        }
-    }
-}
-
-fn check_capacity(sessions: &HashMap<String, Live>, user_id: i32) -> ApiResult<()> {
-    if sessions.len() >= MAX_SESSIONS || sessions.values().any(|s| s.info.user_id == user_id) {
-        return Err(ApiError::bad_request(
-            "浏览器会话已达上限，请先断开已有连接",
-        ));
-    }
-    Ok(())
-}
-
-fn register(user_id: i32, name: &str) -> ApiResult<(Registration, watch::Receiver<bool>)> {
-    let mut sessions = LIVE.lock().map_err(|_| busy())?;
-    // Recheck atomically with insertion in case two tickets were issued together.
-    check_capacity(&sessions, user_id)?;
-    let id = Uuid::new_v4().to_string();
-    let now = Utc::now().to_rfc3339();
-    let info = RemoteSessionRecord {
-        kind: "browser".into(),
-        id: id.clone(),
-        user_id,
-        user_name: None,
-        user_email: None,
-        target_key: "local-browser".into(),
-        target_name: name.into(),
-        address: None,
-        status: "connected".into(),
-        viewers: 1,
-        created_at: now.clone(),
-        last_active_at: now,
-    };
-    let (stop, rx) = watch::channel(false);
-    sessions.insert(id.clone(), Live { info, stop });
-    Ok((Registration(id), rx))
-}
-
-/// 通过 WebSocket 操作临时浏览器。Sec-WebSocket-Protocol 传 remote-browser-v1 和 ticket.加票据值。
-/// 接收 ready 后发送 JSON 导航、视口和键鼠事件。二进制帧为 JPEG，文本帧为状态。断开时销毁临时配置。
+/// 通过 WebSocket 操作远程浏览器。Sec-WebSocket-Protocol 传 remote-browser-v1 和 ticket.加票据值。
+/// 接收 ready 后发送 JSON 导航、视口和键鼠事件。二进制帧为 JPEG，文本帧为状态。支持 new_tab、select_tab、close_tab，断开后按账号设置保留实例。
 #[utoipa::path(get,path="/api/admin/remote-browser/ws",tag="admin-remote-browser",
 params(("Sec-WebSocket-Protocol"=String,Header,description="remote-browser-v1, ticket.<ticket>")),
 responses((status=101,description="升级至 remote-browser-v1"),(status=401,description="票据已过期或已使用"),(status=400,description="会话已达上限")))]
@@ -333,12 +263,7 @@ pub async fn connect(
         .ok_or_else(|| ApiError::unauthorized("浏览器票据无效或已过期"))?;
     validate(&ctx, &login).await?;
     let path = browser::executable().ok_or_else(|| ApiError::bad_request("找不到服务器浏览器"))?;
-    let (registration, rx) = register(login.user_id, browser::label(&path))?;
-    Ok(ws
-        .protocols([PROTOCOL])
-        .max_frame_size(65536)
-        .max_message_size(65536)
-        .on_upgrade(move |socket| serve(socket, ctx, login, path, registration, rx)))
+    instances::upgrade(ws, ctx, login, path).await
 }
 
 async fn audit(ctx: &AppContext, user_id: i32, action: &str, message: &str) {
@@ -370,80 +295,6 @@ async fn record_event(
         },
         id.map(str::to_owned)
             .or_else(crate::middleware::access_log::request_id),
-    )
-    .await;
-}
-
-async fn serve(
-    mut socket: WebSocket,
-    ctx: AppContext,
-    login: Login,
-    path: std::path::PathBuf,
-    registration: Registration,
-    rx: watch::Receiver<bool>,
-) {
-    let id = &registration.0;
-    let user = login.user_id;
-    record_event(
-        &ctx,
-        user,
-        "open",
-        &format!("打开远程浏览器 {id}"),
-        Some(id),
-        None,
-    )
-    .await;
-    let monitor = async {
-        loop {
-            tokio::time::sleep(Duration::from_secs(20)).await;
-            if !matches!(
-                tokio::time::timeout(Duration::from_secs(10), validate(&ctx, &login)).await,
-                Ok(Ok(()))
-            ) {
-                close_remote_session(id);
-                break;
-            }
-        }
-    };
-    let result = {
-        let run = browser::run(&mut socket, &path, rx, || {
-            if let Ok(mut items) = LIVE.lock() {
-                if let Some(live) = items.get_mut(id) {
-                    live.info.last_active_at = Utc::now().to_rfc3339();
-                }
-            }
-        });
-        tokio::pin!(run);
-        tokio::select! {result=&mut run=>result, ()=monitor=>run.await}
-    };
-    if let Err(err) = result {
-        // Never include the URL, page content, cookies or input in diagnostics.
-        let (failure, reason) = browser::diagnostic(&err);
-        let name = browser::label(&path);
-        tracing::warn!(session_id=%id,user_id=user,browser=name,stage=failure.code(),%reason,"remote browser ended");
-        let error = serde_json::json!({"type":"end","code":failure.code(),"reference":id});
-        let _ = tokio::time::timeout(
-            Duration::from_secs(2),
-            socket.send(Message::Text(error.to_string().into())),
-        )
-        .await;
-        record_event(
-            &ctx,
-            user,
-            "failed",
-            &format!("{name} · {reason} · {id}"),
-            Some(id),
-            Some(reason),
-        )
-        .await;
-    }
-    record_event(
-        &ctx,
-        user,
-        "close",
-        &format!("关闭远程浏览器 {id}"),
-        Some(id),
-        None,
     )
     .await;
 }

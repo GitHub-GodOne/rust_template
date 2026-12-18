@@ -100,6 +100,7 @@ impl Hooks for App {
     async fn on_shutdown(ctx: &AppContext) {
         crate::journal::sites::shutdown(ctx).await;
         crate::services::static_listeners::stop(ctx).await;
+        crate::controllers::admin::remote_browser::shutdown().await;
         crate::services::child_processes::terminate_all().await;
     }
 

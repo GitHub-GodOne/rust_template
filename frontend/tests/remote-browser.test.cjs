@@ -5,6 +5,54 @@ const test = require("node:test");
 const vm = require("node:vm");
 const ts = require("typescript");
 
+function browserApi(client) {
+  const file = path.join(__dirname, "../src/api/admin/remoteBrowser.ts");
+  const { outputText } = ts.transpileModule(fs.readFileSync(file, "utf8"), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+    },
+  });
+  const exports = {};
+  vm.runInNewContext(outputText, {
+    exports,
+    require: (id) => {
+      if (id === "../auth") return { unwrap: (response) => response.data };
+      assert.equal(id, "../client");
+      return { apiClient: client };
+    },
+  });
+  return exports;
+}
+
+test("stopping a browser preserves its profile unless erasure is explicitly requested", async () => {
+  const actions = [];
+  const api = browserApi({
+    post: (url) => actions.push(["POST", url]),
+    delete: (url) => actions.push(["DELETE", url]),
+  });
+  await api.closeBrowser({ id: "one", erase: false });
+  await api.closeBrowser({ id: "two", erase: true });
+  assert.deepEqual(actions, [
+    ["POST", "/admin/remote-browser/instances/one/close"],
+    ["DELETE", "/admin/remote-browser/instances/two"],
+  ]);
+});
+
+test("a resume ticket identifies exactly one instance and a new browser omits it", async () => {
+  const requested = [];
+  const api = browserApi({
+    post: (url, _, options) => {
+      assert.equal(url, "/admin/remote-browser/tickets");
+      requested.push(options.params.instance_id);
+      return { data: { data: { ticket: "single-use" } } };
+    },
+  });
+  assert.equal((await api.browserTicket("previous")).ticket, "single-use");
+  await api.browserTicket();
+  assert.deepEqual(requested, ["previous", undefined]);
+});
+
 function viewer(globals = {}) {
   const file = path.join(
     __dirname,

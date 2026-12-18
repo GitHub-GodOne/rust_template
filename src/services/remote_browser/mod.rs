@@ -1,10 +1,12 @@
-//! One local Chromium process per authenticated viewer.
+//! Private Chromium instances outlive individual viewers.
 mod devtools;
 mod input;
 pub(crate) mod install;
 #[cfg(target_os = "linux")]
 mod linux;
 mod process;
+pub(crate) mod profiles;
+mod tabs;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
@@ -17,11 +19,12 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use devtools::DevTools;
 use input::{metrics, web_url, Input};
 use serde_json::{json, Value};
-use std::{path::Path, time::Duration};
-use tokio::{
-    sync::watch,
-    time::{interval, timeout, Instant},
+use std::{
+    path::Path,
+    sync::{atomic::AtomicUsize, Arc},
+    time::Duration,
 };
+use tokio::time::{interval, timeout, Instant};
 
 pub(crate) async fn prepare_account() -> Result<()> {
     #[cfg(target_os = "linux")]
@@ -46,8 +49,10 @@ async fn notify(client: &mut WebSocket, value: Value) -> Result<()> {
 struct View {
     history: Option<(u64, i64)>,
     navigation: Option<u64>,
+    page_info: Option<u64>,
     streaming: Option<u64>,
     paused: bool,
+    count: Arc<AtomicUsize>,
 }
 
 impl View {
@@ -80,6 +85,9 @@ impl View {
                     notify(client, json!({"type":"notice","code":"invalid_url"})).await?;
                 }
             }
+            Input::NewTab => self.new_tab(client, cdp).await?,
+            Input::SelectTab { id } => self.select_tab(client, cdp, &id).await?,
+            Input::CloseTab { id } => self.remove_tab(client, cdp, &id, true).await?,
             Input::Back => self.request_history(cdp, -1).await?,
             Input::Forward => self.request_history(cdp, 1).await?,
             Input::Reload => {
@@ -89,7 +97,8 @@ impl View {
                 cdp.send("Page.stopLoading", json!({})).await?;
             }
             Input::Viewport { width, height } => {
-                cdp.send("Emulation.setDeviceMetricsOverride", metrics(width, height))
+                cdp.viewport = metrics(width, height);
+                cdp.send("Emulation.setDeviceMetricsOverride", cdp.viewport.clone())
                     .await?;
             }
             Input::Pause if !self.paused => {
@@ -160,6 +169,13 @@ impl View {
         message: Value,
     ) -> Result<()> {
         if let Some(id) = message["id"].as_u64() {
+            if self.page_info == Some(id) {
+                self.page_info = None;
+                let info = &message["result"]["targetInfo"];
+                if info["targetId"] == cdp.target {
+                    self.page_changed(client, cdp, info, false).await?;
+                }
+            }
             if let Some((expected, direction)) = self.history {
                 if expected == id {
                     self.history = None;
@@ -200,26 +216,34 @@ impl View {
             "Page.frameStartedLoading" => {
                 notify(client, json!({"type":"loading","active":true})).await?
             }
-            "Page.frameStoppedLoading" | "Page.loadEventFired" => {
+            "Page.loadEventFired" => {
+                // Chromium sometimes only emits the initial URL as title. Read
+                // the completed document's tab metadata once, without polling.
+                self.page_info = Some(
+                    cdp.send("Target.getTargetInfo", json!({"targetId":cdp.target}))
+                        .await?,
+                );
                 self.request_history(cdp, 0).await?;
                 notify(client, json!({"type":"loading","active":false})).await?;
             }
-            "Page.windowOpen" => {
-                if let Some(url) = p["url"].as_str().and_then(web_url) {
-                    self.navigate(cdp, url).await?;
-                }
+            "Page.frameStoppedLoading" => {
+                self.request_history(cdp, 0).await?;
+                notify(client, json!({"type":"loading","active":false})).await?;
             }
-            "Target.targetCreated"
-                if p["targetInfo"]["type"] == "page"
-                    && p["targetInfo"]["targetId"] != cdp.target =>
-            {
-                cdp.send(
-                    "Target.closeTarget",
-                    json!({"targetId":p["targetInfo"]["targetId"]}),
+            "Target.targetCreated" | "Target.targetInfoChanged" => {
+                self.page_changed(
+                    client,
+                    cdp,
+                    &p["targetInfo"],
+                    message["method"] == "Target.targetCreated",
                 )
                 .await?;
             }
-            "Target.targetDestroyed" if p["targetId"] == cdp.target => bail!("page closed"),
+            "Target.targetDestroyed" => {
+                if let Some(id) = p["targetId"].as_str() {
+                    self.remove_tab(client, cdp, id, false).await?;
+                }
+            }
             "Page.javascriptDialogOpening" => {
                 cdp.send("Page.handleJavaScriptDialog", json!({"accept":false}))
                     .await?;
@@ -228,23 +252,36 @@ impl View {
             "Page.fileChooserOpened" => {
                 notify(client, json!({"type":"notice","code":"file"})).await?
             }
-            "Inspector.targetCrashed" | "Inspector.detached" => bail!("page unavailable"),
+            "Inspector.targetCrashed" => bail!("page unavailable"),
             _ => {}
         }
         Ok(())
     }
 }
 
-async fn stream(client: &mut WebSocket, cdp: &mut DevTools, activity: impl Fn()) -> Result<()> {
+async fn stream(
+    client: &mut WebSocket,
+    cdp: &mut DevTools,
+    active: &mut Option<String>,
+    count: Arc<AtomicUsize>,
+    activity: impl Fn(),
+) -> Result<()> {
     let mut view = View {
+        count,
         streaming: Some(cdp.start_frames().await?),
         ..View::default()
     };
+    view.publish_tabs(client, cdp).await?;
+    view.request_history(cdp, 0).await?;
     notify(client, json!({"type":"ready"})).await?;
     let mut last_input = Instant::now();
     let mut clock = interval(Duration::from_secs(20));
     let mut last_seen = Instant::now();
     loop {
+        // Persist the selection even when a replacement viewer cancels this stream.
+        if active.as_deref() != Some(cdp.target.as_str()) {
+            *active = Some(cdp.target.clone());
+        }
         tokio::select! {
             received=client.recv()=>{
                 last_seen=Instant::now();
@@ -268,7 +305,7 @@ async fn stream(client: &mut WebSocket, cdp: &mut DevTools, activity: impl Fn())
                     notify(client,json!({"type":"end","code":"idle"})).await?;
                     return Ok(());
                 }
-                if last_seen.elapsed()>Duration::from_secs(65){bail!("viewer timed out");}
+                if last_seen.elapsed()>Duration::from_secs(65){return Ok(());}
                 send(client,Message::Ping(Default::default())).await?;
             }
         }
@@ -328,36 +365,64 @@ pub(crate) fn diagnostic(error: &anyhow::Error) -> (Failure, String) {
     (failure, reason)
 }
 
-pub(crate) async fn run(
-    client: &mut WebSocket,
-    path: &Path,
-    mut stop: watch::Receiver<bool>,
-    activity: impl Fn(),
-) -> Result<()> {
-    let mut browser = process::Browser::launch(path).context(Failure::Launch)?;
-    let startup = timeout(Duration::from_secs(20), async {
-        let endpoint = browser.endpoint().await?;
-        DevTools::open(&endpoint).await.context(Failure::Handshake)
-    })
-    .await
-    .context(Failure::Timeout)
-    .and_then(|r| r);
-    let result = match startup {
-        Ok(mut cdp) => {
-            let result = tokio::select! {
-                biased;
-                _=stop.changed()=>notify(client,json!({"type":"end","code":"revoked"})).await,
-                result=stream(client,&mut cdp,activity)=>result.context(Failure::Stream)
-            };
-            let _ = timeout(
-                Duration::from_millis(500),
-                cdp.send("Browser.close", json!({})),
-            )
-            .await;
-            result
+pub(crate) struct Runtime {
+    browser: process::Browser,
+    endpoint: String,
+    active: Option<String>,
+}
+
+impl Runtime {
+    pub(crate) async fn start(path: &Path, profile: Option<&Path>, restore: bool) -> Result<Self> {
+        let mut browser =
+            process::Browser::start(path, profile, restore).context(Failure::Launch)?;
+        let endpoint = timeout(Duration::from_secs(20), browser.endpoint())
+            .await
+            .context(Failure::Timeout)
+            .and_then(|v| v);
+        match endpoint {
+            Ok(endpoint) => Ok(Self {
+                browser,
+                endpoint,
+                active: None,
+            }),
+            Err(err) => {
+                browser.finish().await;
+                Err(err)
+            }
         }
-        Err(err) => Err(err),
-    };
-    browser.finish().await;
-    result
+    }
+
+    pub(crate) async fn attach(
+        &mut self,
+        client: &mut WebSocket,
+        count: Arc<AtomicUsize>,
+        activity: impl Fn(),
+    ) -> Result<()> {
+        self.browser.check_startup().await?;
+        let mut cdp = timeout(
+            Duration::from_secs(12),
+            DevTools::resume(&self.endpoint, self.active.as_deref()),
+        )
+        .await
+        .context(Failure::Timeout)?
+        .context(Failure::Handshake)?;
+        // Drop the DevTools connection when the viewer goes away. The actual
+        // browser and its tabs remain alive without a screen capture stream.
+        stream(client, &mut cdp, &mut self.active, count, activity)
+            .await
+            .context(Failure::Stream)
+    }
+
+    pub(crate) async fn alive(&mut self) -> bool {
+        self.browser.check_startup().await.is_ok()
+    }
+
+    pub(crate) async fn finish(self) {
+        let _ = timeout(
+            Duration::from_secs(2),
+            devtools::close_browser(&self.endpoint),
+        )
+        .await;
+        self.browser.finish().await;
+    }
 }

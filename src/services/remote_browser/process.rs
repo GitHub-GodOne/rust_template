@@ -126,12 +126,17 @@ pub(super) struct Browser {
     profile_arg: std::ffi::OsString,
     #[cfg(windows)]
     relaunched: Option<super::windows::Relaunched>,
-    profile: TempDir,
+    profile: Option<TempDir>,
     port_file: PathBuf,
 }
 
 impl Browser {
+    #[cfg(test)]
     pub(super) fn launch(path: &Path) -> std::io::Result<Self> {
+        Self::start(path, None, false)
+    }
+
+    pub(super) fn start(path: &Path, saved: Option<&Path>, restore: bool) -> std::io::Result<Self> {
         let mut directory = tempfile::Builder::new();
         directory.prefix("gpt-browser-");
         #[cfg(unix)]
@@ -139,10 +144,12 @@ impl Browser {
             use std::os::unix::fs::PermissionsExt;
             directory.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        let profile = if needs_service_account() {
-            directory.tempdir_in("/tmp")?
+        let profile = if saved.is_some() {
+            None
+        } else if needs_service_account() {
+            Some(directory.tempdir_in("/tmp")?)
         } else {
-            directory.tempdir()?
+            Some(directory.tempdir()?)
         };
         let mut cmd = Command::new(path);
         cmd.args([
@@ -196,16 +203,32 @@ impl Browser {
             use std::os::unix::process::CommandExt;
             cmd.as_std_mut().process_group(0);
         }
-        let home = profile.path().to_path_buf();
+        let home = saved
+            .or_else(|| profile.as_ref().map(TempDir::path))
+            .ok_or(std::io::ErrorKind::NotFound)?
+            .to_path_buf();
+        if restore {
+            cmd.arg("--restore-last-session");
+        }
         #[cfg(target_os = "linux")]
         let home = if needs_service_account() {
             super::linux::restrict(cmd.as_std_mut(), &home)?
         } else {
             home
         };
+        if saved.is_some() {
+            // Never connect to the endpoint from a previous process.
+            match std::fs::remove_file(home.join("DevToolsActivePort")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
         let mut profile_arg = std::ffi::OsString::from("--user-data-dir=");
         profile_arg.push(&home);
-        cmd.arg(&profile_arg).arg("about:blank");
+        cmd.arg(&profile_arg);
+        if !restore {
+            cmd.arg("about:blank");
+        }
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         let child = cmd.spawn()?;
@@ -224,7 +247,7 @@ impl Browser {
         })
     }
 
-    async fn check_startup(&mut self) -> anyhow::Result<()> {
+    pub(super) async fn check_startup(&mut self) -> anyhow::Result<()> {
         use super::Failure;
         #[cfg(windows)]
         if let Some(browser) = &self.relaunched {
@@ -285,7 +308,7 @@ impl Browser {
             }
             let _ = self.child.kill().await;
         }
-        let profile = self.profile;
+        let Some(profile) = self.profile else { return };
         let _ = tokio::task::spawn_blocking(move || {
             if let Err(err) = profile.close() {
                 tracing::warn!(reason=%err.kind(),"cannot remove temporary browser profile");

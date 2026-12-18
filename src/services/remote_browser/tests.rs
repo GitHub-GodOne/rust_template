@@ -138,3 +138,32 @@ async fn follows_only_its_private_child() -> Result<()> {
     assert!(found.exit_code()?.is_some());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "Requires installed Chromium and a non-root Linux account"]
+async fn tabs_survive_a_viewer_disconnect() -> Result<()> {
+    ensure!(!process::needs_service_account(), "run as non-root");
+    let exe = process::executable().context("missing browser")?;
+    let mut browser = process::Browser::launch(&exe)?;
+    let result = timeout(Duration::from_secs(20), async {
+        let endpoint = browser.endpoint().await?;
+        let mut cdp = DevTools::open(&endpoint).await?;
+        let original = cdp.target.clone();
+        let other = cdp.new_page().await?;
+        cdp.activate(&other).await?;
+        assert_ne!(other, original);
+        assert!(cdp.activate("another-browser").await.is_err());
+        assert_eq!(cdp.target, other);
+        drop(cdp);
+        let mut resumed = DevTools::resume(&endpoint, Some(&other)).await?;
+        assert_eq!(resumed.tabs.len(), 2);
+        assert_eq!(resumed.target, other);
+        resumed.activate(&original).await?;
+        assert_eq!(resumed.target, original);
+        resumed.send("Browser.close", json!({})).await?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await;
+    browser.finish().await;
+    result?
+}

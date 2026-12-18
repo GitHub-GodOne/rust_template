@@ -8,6 +8,13 @@ pub(super) enum Input {
     Navigate {
         url: String,
     },
+    NewTab,
+    SelectTab {
+        id: String,
+    },
+    CloseTab {
+        id: String,
+    },
     Back,
     Forward,
     Reload,

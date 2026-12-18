@@ -169,8 +169,18 @@ pub(super) fn provision() -> io::Result<()> {
 pub(super) fn restrict(cmd: &mut Command, parent: &Path) -> io::Result<PathBuf> {
     let Identity { uid, gid } = lookup()?.ok_or_else(conflict)?;
     let home = parent.join("home");
-    fs::DirBuilder::new().mode(0o700).create(&home)?;
-    chown(&home, Some(uid), Some(gid))?;
+    match fs::DirBuilder::new().mode(0o700).create(&home) {
+        Ok(()) => chown(&home, Some(uid), Some(gid))?,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            use std::os::unix::fs::MetadataExt;
+            let meta = fs::symlink_metadata(&home)?;
+            if !meta.is_dir() || meta.uid() != uid || meta.gid() != gid || meta.mode() & 0o077 != 0
+            {
+                return Err(conflict());
+            }
+        }
+        Err(err) => return Err(err),
+    }
     fs::set_permissions(parent, fs::Permissions::from_mode(0o711))?;
     cmd.env_clear()
         .env("PATH", PATH)
