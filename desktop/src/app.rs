@@ -3,6 +3,7 @@ mod home;
 #[cfg(test)]
 mod home_tests;
 mod shell;
+mod sidebar;
 #[cfg(all(test, windows))]
 mod visual_test;
 use crate::{
@@ -110,6 +111,7 @@ impl Desktop {
                 .map(Entry::from_page)
                 .filter(|e| e.allowed(&identity))
                 .collect();
+            self.information_collapsed = sidebar::load(&self.connection.address, &identity);
             self.identity = Some(identity);
             self.active = None;
         }

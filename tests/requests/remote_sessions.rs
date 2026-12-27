@@ -284,7 +284,7 @@ async fn browser_settings_and_instances_are_scoped_to_the_authenticated_account(
         prepare_data::confirm_password(&request, &token, "Remote123pass").await;
         let workspace = "/api/admin/remote-browser/workspace";
         let prefs = "/api/admin/remote-browser/settings";
-        let default = json!({"restore":true,"cdp":true,"clear_on_disconnect":false});
+        let default = json!({"restore":true,"cdp":false,"proxy":null,"clear_on_disconnect":false});
         let grant = |ids: Vec<i32>| {
             request
                 .put("/api/admin/roles/2/permissions")
@@ -305,22 +305,30 @@ async fn browser_settings_and_instances_are_scoped_to_the_authenticated_account(
         let saved = request
             .put(prefs)
             .add_header(member.0.clone(), member.1.clone())
-            .json(&json!({"restore":true,"cdp":false,"clear_on_disconnect":true}))
+            .json(&json!({"restore":true,"cdp":true,"proxy":"http://127.0.0.1:7890","clear_on_disconnect":true}))
             .await;
         assert_eq!(saved.status_code(), 200, "{}", saved.text());
         assert_eq!(
             get_json(&request, workspace, &member).await["data"]["settings"],
-            json!({"restore":false,"cdp":false,"clear_on_disconnect":true})
+            json!({"restore":false,"cdp":true,"proxy":"http://127.0.0.1:7890","clear_on_disconnect":true})
         );
         assert_eq!(
             get_json(&request, workspace, &admin).await["data"]["settings"],
             default
         );
-        let disabled = request
-            .post("/api/admin/remote-browser/tickets")
+        let invalid = request
+            .put(prefs)
             .add_header(member.0.clone(), member.1.clone())
+            .json(&json!({"cdp":false,"proxy":"http://user:pass@example.com:8080","restore":true,"clear_on_disconnect":false}))
             .await;
-        assert_eq!(disabled.status_code(), 400);
+        assert_eq!(invalid.status_code(), 400);
+        assert_eq!(get_json(&request, workspace, &member).await["data"]["settings"]["proxy"],"http://127.0.0.1:7890");
+        let legacy = request.put(prefs)
+            .add_header(member.0.clone(), member.1.clone())
+            .json(&json!({"cdp":false,"restore":true,"clear_on_disconnect":false}))
+            .await;
+        assert_eq!(legacy.status_code(),200);
+        assert_eq!(get_json(&request, workspace, &member).await["data"]["settings"],default);
         let stopped = request
             .post(&format!(
                 "/api/admin/remote-browser/instances/{}/close",

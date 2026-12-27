@@ -18,14 +18,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    controllers::admin::authorize,
+    controllers::admin::{authorize, SessionExt},
     errors::{ApiError, ApiResult},
     models::{_entities::managed_file_access_rules, admin_logs, system_settings},
     responses::{self, ApiResponse, EmptyData},
     services::{file_stream, storage},
 };
 
-const ROOTS_SETTING_KEY: &str = "file_manager.roots";
+pub(super) const ROOTS_SETTING_KEY: &str = "file_manager.roots";
 const VISIBILITY_PRIVATE: &str = "private";
 const VISIBILITY_PUBLIC: &str = "public";
 const MAX_EDITABLE_FILE_BYTES: u64 = 1024 * 1024;
@@ -85,6 +85,9 @@ pub struct ManagedFileContentRecord {
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct UpdateFileContentParams {
+    /// Last modified time returned by read_content. Reject stale saves.
+    #[serde(default)]
+    pub expected_updated_at: Option<String>,
     pub root_key: String,
     pub path: String,
     pub content: String,
@@ -122,7 +125,9 @@ pub struct UpdateFileAccessParams {
 
 #[derive(Debug, Deserialize)]
 pub struct PublicFilePasswordParams {
+    #[serde(default)]
     pub password: String,
+    pub access: Option<String>,
 }
 
 #[utoipa::path(
@@ -149,11 +154,12 @@ pub async fn roots(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiResult<
 #[debug_handler]
 pub async fn browser(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     Query(params): Query<FileBrowserParams>,
 ) -> ApiResult<Response> {
     authorize(&ctx, &auth, "system:file:list").await?;
-    let root = find_root(&ctx, &params.root_key).await?;
+    let root = interactive_root(&ctx, &auth, &session, &params.root_key).await?;
     let relative = normalize_relative_path(params.path.as_deref())?;
     let directory = resolve_existing_path(&root, &relative)?;
     if !directory.is_dir() {
@@ -213,11 +219,12 @@ pub async fn browser(
 #[debug_handler]
 pub async fn create_folder(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     Json(params): Json<CreateFileFolderParams>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:file:create").await?;
-    let root = find_root(&ctx, &params.root_key).await?;
+    let root = interactive_root(&ctx, &auth, &session, &params.root_key).await?;
     let relative = normalize_required_path(&params.path)?;
     let target = resolve_new_path(&root, &relative)?;
     if target.exists() {
@@ -252,11 +259,12 @@ pub async fn create_folder(
 #[debug_handler]
 pub async fn create_file(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     Json(params): Json<CreateManagedFileParams>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:file:create").await?;
-    let root = find_root(&ctx, &params.root_key).await?;
+    let root = interactive_root(&ctx, &auth, &session, &params.root_key).await?;
     let relative = normalize_required_path(&params.path)?;
     let target = resolve_new_path(&root, &relative)?;
     if target.exists() {
@@ -286,12 +294,13 @@ pub async fn create_file(
     path = "/api/admin/files/upload",
     tag = "admin-files",
     security(("bearer_auth" = [])),
-    request_body(content = String, content_type = "multipart/form-data"),
+    request_body(content = String, content_type = "multipart/form-data",description="root_key、path 和 file，可选 publish=1 同时公开文件，必须有文件修改权限，不支持工作区附件"),
     responses((status = 200, body = ApiResponse<ManagedFileRecord>))
 )]
 #[debug_handler]
 pub async fn upload(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     mut multipart: Multipart,
 ) -> ApiResult<Response> {
@@ -300,6 +309,8 @@ pub async fn upload(
     let mut root_key = None;
     let mut directory = String::new();
     let mut uploaded = None;
+    let mut attachment = false;
+    let mut publish = false;
 
     while let Some(field) = multipart
         .next_field()
@@ -312,6 +323,12 @@ pub async fn upload(
                 let original_name = field.file_name().unwrap_or("upload.bin").to_string();
                 let bytes = read_file_field(field, max_bytes).await?;
                 uploaded = Some((sanitize_filename(&original_name), bytes));
+            }
+            "publish" => {
+                publish = field.text().await.is_ok_and(|v| v == "1");
+            }
+            "attachment" => {
+                attachment = field.text().await.is_ok_and(|v| v == "1");
             }
             "root_key" => {
                 root_key = Some(
@@ -333,15 +350,62 @@ pub async fn upload(
 
     let root_key = root_key.ok_or_else(|| ApiError::bad_request("root_key is required"))?;
     let (filename, bytes) = uploaded.ok_or_else(|| ApiError::bad_request("file is required"))?;
-    let root = find_root(&ctx, &root_key).await?;
+    let root = interactive_root(&ctx, &auth, &session, &root_key).await?;
+    if publish {
+        if attachment || root.key.starts_with("claurst.") {
+            return Err(ApiError::forbidden("工作区文件不能公开"));
+        }
+        authorize(&ctx, &auth, "system:file:update").await?;
+    }
     let directory = normalize_relative_path(Some(&directory))?;
-    let relative = join_relative_path(&directory, &filename);
+    let relative = if attachment {
+        if !root.key.starts_with("claurst.") || !directory.is_empty() {
+            return Err(ApiError::bad_request("附件必须保存到当前工作目录"));
+        }
+        let folder = "claurst-attachments";
+        let parent = resolve_new_path(&root, folder)?;
+        if let Err(error) = fs::create_dir(&parent) {
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(ApiError::internal("无法创建附件目录"));
+            }
+        }
+        let _ = resolve_existing_path(&root, folder)?;
+        format!("{folder}/{}-{filename}", Uuid::new_v4().simple())
+    } else {
+        join_relative_path(&directory, &filename)
+    };
     let target = resolve_new_path(&root, &relative)?;
     if target.exists() {
         return Err(ApiError::bad_request("target file already exists"));
     }
-    fs::write(&target, bytes).map_err(|_| ApiError::internal("failed to save file"))?;
+    let access = if publish {
+        use sea_orm::TransactionTrait;
+        let tx = ctx.db.begin().await?;
+        super::public_spaces::publish_file(&tx, &root.key, &relative, Some(user.id)).await?;
+        Some(tx)
+    } else {
+        None
+    };
+    {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|_| ApiError::bad_request("无法创建文件，请检查同名文件和目录权限"))?;
+        if file.write_all(&bytes).is_err() {
+            drop(file);
+            let _ = fs::remove_file(&target);
+            return Err(ApiError::internal("failed to save file"));
+        }
+    }
     let metadata = fs::metadata(&target).map_err(|_| ApiError::internal("failed to read file"))?;
+    let rule = if let Some(tx) = access {
+        tx.commit().await?;
+        access_rule_for_path(&ctx, &root.key, &relative).await?
+    } else {
+        None
+    };
     record_file_log(
         &ctx,
         &user,
@@ -352,7 +416,11 @@ pub async fn upload(
     )
     .await;
     Ok(responses::ok(file_record(
-        &root, &relative, &filename, &metadata, None,
+        &root,
+        &relative,
+        &filename,
+        &metadata,
+        rule.as_ref(),
     )))
 }
 
@@ -367,11 +435,12 @@ pub async fn upload(
 #[debug_handler]
 pub async fn rename(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     Json(params): Json<RenameFileParams>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:file:update").await?;
-    let root = find_root(&ctx, &params.root_key).await?;
+    let root = interactive_root(&ctx, &auth, &session, &params.root_key).await?;
     let relative = normalize_required_path(&params.path)?;
     let source = resolve_existing_path(&root, &relative)?;
     let name = sanitize_filename(&params.name);
@@ -414,11 +483,12 @@ pub async fn rename(
 #[debug_handler]
 pub async fn delete(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     Query(params): Query<FilePathParams>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:file:delete").await?;
-    let root = find_root(&ctx, &params.root_key).await?;
+    let root = interactive_root(&ctx, &auth, &session, &params.root_key).await?;
     let relative = normalize_required_path(&params.path)?;
     let target = resolve_existing_path(&root, &relative)?;
     if target.is_dir()
@@ -509,11 +579,12 @@ pub async fn update_access(
 #[debug_handler]
 pub async fn read_content(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     Query(params): Query<FilePathParams>,
 ) -> ApiResult<Response> {
     authorize(&ctx, &auth, "system:file:update").await?;
-    let root = find_root(&ctx, &params.root_key).await?;
+    let root = interactive_root(&ctx, &auth, &session, &params.root_key).await?;
     let relative = normalize_required_path(&params.path)?;
     let target = resolve_existing_path(&root, &relative)?;
     let metadata = fs::metadata(&target).map_err(|_| ApiError::internal("读取文件信息失败"))?;
@@ -525,11 +596,7 @@ pub async fn read_content(
     Ok(responses::ok(ManagedFileContentRecord {
         content,
         size_bytes: i64::try_from(metadata.len()).unwrap_or(i64::MAX),
-        updated_at: metadata
-            .modified()
-            .ok()
-            .map(chrono::DateTime::<chrono::Utc>::from)
-            .map(|time| time.to_rfc3339()),
+        updated_at: modified_at(&metadata),
     }))
 }
 
@@ -544,11 +611,12 @@ pub async fn read_content(
 #[debug_handler]
 pub async fn update_content(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     Json(params): Json<UpdateFileContentParams>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:file:update").await?;
-    let root = find_root(&ctx, &params.root_key).await?;
+    let root = interactive_root(&ctx, &auth, &session, &params.root_key).await?;
     let relative = normalize_required_path(&params.path)?;
     let target = resolve_existing_path(&root, &relative)?;
     let current_metadata =
@@ -557,6 +625,13 @@ pub async fn update_content(
         return Err(ApiError::bad_request("只能编辑普通文件"));
     }
 
+    if let Some(expected) = params.expected_updated_at.as_deref() {
+        if modified_at(&current_metadata).as_deref() != Some(expected) {
+            return Err(ApiError::bad_request(
+                "文件已被其他操作修改，请保留本地更改并重新打开文件",
+            ));
+        }
+    }
     // Validate the existing file before replacing it so binary files cannot be
     // accidentally converted by opening them through the text editor.
     read_editable_text_file(&target, &current_metadata)?;
@@ -597,12 +672,22 @@ pub async fn update_content(
 #[debug_handler]
 pub async fn preview(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     headers: HeaderMap,
     Query(params): Query<FilePathParams>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:file:download").await?;
-    let response = file_response(&ctx, &user, &headers, &params, FileDisposition::Inline).await?;
+    let response = file_response(
+        &ctx,
+        &auth,
+        &session,
+        &user,
+        &headers,
+        &params,
+        FileDisposition::Inline,
+    )
+    .await?;
     Ok(response)
 }
 
@@ -617,14 +702,67 @@ pub async fn preview(
 #[debug_handler]
 pub async fn download(
     auth: auth::JWT,
+    session: SessionExt,
     State(ctx): State<AppContext>,
     headers: HeaderMap,
     Query(params): Query<FilePathParams>,
 ) -> ApiResult<Response> {
     let user = authorize(&ctx, &auth, "system:file:download").await?;
-    let response =
-        file_response(&ctx, &user, &headers, &params, FileDisposition::Attachment).await?;
+    let response = file_response(
+        &ctx,
+        &auth,
+        &session,
+        &user,
+        &headers,
+        &params,
+        FileDisposition::Attachment,
+    )
+    .await?;
     Ok(response)
+}
+
+fn file_grant(
+    ctx: &AppContext,
+    rule: &managed_file_access_rules::Model,
+) -> ApiResult<super::share_link::Grant> {
+    let token = rule
+        .public_token
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("文件未公开"))?;
+    let hash = rule
+        .password_hash
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("文件未设置访问密码"))?;
+    super::share_link::Grant::new(
+        ctx,
+        format!(
+            "file:{}:{}:{token}:{hash}",
+            rule.id,
+            rule.updated_at.timestamp_micros()
+        ),
+    )
+}
+
+#[utoipa::path(post,path="/api/admin/files/invitation",tag="admin-files",security(("bearer_auth"=[])),
+    request_body=FilePathParams,
+    responses((status=200,description="为已公开且有访问密码的文件生成直达凭证，更新访问规则后旧凭证失效。")))]
+#[debug_handler]
+pub async fn invitation(
+    auth: auth::JWT,
+    session: SessionExt,
+    State(ctx): State<AppContext>,
+    Json(params): Json<FilePathParams>,
+) -> ApiResult<Response> {
+    authorize(&ctx, &auth, "system:file:update").await?;
+    super::require_reauth(&ctx, &session).await?;
+    let root = find_root(&ctx, &params.root_key).await?;
+    let relative = normalize_required_path(&params.path)?;
+    resolve_existing_path(&root, &relative)?;
+    let rule = access_rule_for_path(&ctx, &root.key, &relative)
+        .await?
+        .filter(|rule| rule.visibility == VISIBILITY_PUBLIC)
+        .ok_or_else(|| ApiError::bad_request("文件未公开"))?;
+    Ok(file_grant(&ctx, &rule)?.issue())
 }
 
 #[debug_handler]
@@ -652,7 +790,12 @@ pub async fn public_file_with_password(
         return raw_file_response(&root, &rule.path, &headers, FileDisposition::Inline, false)
             .await;
     };
-    if !hash::verify_password(&params.password, password_hash) {
+    let valid = if let Some(access) = params.access {
+        file_grant(&ctx, &rule)?.accepts(&access)
+    } else {
+        hash::verify_password(&params.password, password_hash)
+    };
+    if !valid {
         return Ok(password_form_response(&token, Some("访问密码不正确")));
     }
     raw_file_response(&root, &rule.path, &headers, FileDisposition::Inline, true).await
@@ -660,12 +803,14 @@ pub async fn public_file_with_password(
 
 async fn file_response(
     ctx: &AppContext,
+    auth: &auth::JWT,
+    session: &SessionExt,
     user: &crate::models::users::Model,
     request_headers: &HeaderMap,
     params: &FilePathParams,
     disposition: FileDisposition,
 ) -> ApiResult<Response> {
-    let root = find_root(ctx, &params.root_key).await?;
+    let root = interactive_root(ctx, auth, session, &params.root_key).await?;
     let relative = normalize_required_path(&params.path)?;
     let response = raw_file_response(&root, &relative, request_headers, disposition, true).await?;
     record_file_log(
@@ -680,7 +825,7 @@ async fn file_response(
     Ok(response)
 }
 
-async fn raw_file_response(
+pub(super) async fn raw_file_response(
     root: &FileRootRecord,
     relative: &str,
     request_headers: &HeaderMap,
@@ -729,7 +874,10 @@ async fn raw_file_response(
     file_stream::streaming_response(content, headers, requested_range.is_some())
 }
 
-fn read_editable_text_file(target: &FsPath, metadata: &fs::Metadata) -> ApiResult<String> {
+pub(super) fn read_editable_text_file(
+    target: &FsPath,
+    metadata: &fs::Metadata,
+) -> ApiResult<String> {
     if metadata.len() > MAX_EDITABLE_FILE_BYTES {
         return Err(ApiError::bad_request("文件超过 1 MiB，暂不支持在线编辑"));
     }
@@ -740,7 +888,7 @@ fn read_editable_text_file(target: &FsPath, metadata: &fs::Metadata) -> ApiResul
     String::from_utf8(bytes).map_err(|_| ApiError::bad_request("文件不是 UTF-8 文本，无法在线编辑"))
 }
 
-fn validate_editable_content(content: &str) -> ApiResult<()> {
+pub(super) fn validate_editable_content(content: &str) -> ApiResult<()> {
     if u64::try_from(content.len()).unwrap_or(u64::MAX) > MAX_EDITABLE_FILE_BYTES {
         return Err(ApiError::bad_request("文件超过 1 MiB，暂不支持在线编辑"));
     }
@@ -779,7 +927,7 @@ impl FileDisposition {
     }
 }
 
-async fn file_roots(ctx: &AppContext) -> ApiResult<Vec<FileRootRecord>> {
+pub(super) async fn file_roots(ctx: &AppContext) -> ApiResult<Vec<FileRootRecord>> {
     let value = system_settings::string_value(&ctx.db, ROOTS_SETTING_KEY, "[]").await?;
     let roots = serde_json::from_str::<Vec<FileRootRecord>>(&value)
         .map_err(|_| ApiError::bad_request("invalid file manager roots setting"))?;
@@ -790,12 +938,45 @@ async fn file_roots(ctx: &AppContext) -> ApiResult<Vec<FileRootRecord>> {
         .collect::<ApiResult<Vec<_>>>()
 }
 
-async fn find_root(ctx: &AppContext, key: &str) -> ApiResult<FileRootRecord> {
+async fn interactive_root(
+    ctx: &AppContext,
+    auth: &auth::JWT,
+    session: &SessionExt,
+    key: &str,
+) -> ApiResult<FileRootRecord> {
+    if key.starts_with("claurst.") {
+        return super::claurst::file_root(ctx, auth, session, key).await;
+    }
+    find_root(ctx, key).await
+}
+
+pub(super) async fn find_root(ctx: &AppContext, key: &str) -> ApiResult<FileRootRecord> {
     file_roots(ctx)
         .await?
         .into_iter()
         .find(|root| root.key == key)
         .ok_or_else(|| ApiError::bad_request("file root not found"))
+}
+
+pub(super) fn validate_roots(value: &str) -> ApiResult<()> {
+    let roots: Vec<FileRootRecord> =
+        serde_json::from_str(value).map_err(|_| ApiError::bad_request("文件根目录配置格式错误"))?;
+    let mut keys = std::collections::HashSet::new();
+    let mut urls = std::collections::HashSet::new();
+    for item in roots {
+        let root = normalize_root(item)?;
+        if root.key.contains('|')
+            || root.url_path.contains(['?', '#', '\\'])
+            || root.url_path.split('/').any(|s| matches!(s, "." | ".."))
+            || root.local_root.contains('\0')
+        {
+            return Err(ApiError::bad_request("目录标识或 URL 路径格式错误"));
+        }
+        if !keys.insert(root.key) || !urls.insert(root.url_path) {
+            return Err(ApiError::bad_request("目录标识和 URL 路径不可重复"));
+        }
+    }
+    Ok(())
 }
 
 fn normalize_root(mut root: FileRootRecord) -> ApiResult<FileRootRecord> {
@@ -824,7 +1005,7 @@ fn ensure_root_path(root: &FileRootRecord) -> ApiResult<PathBuf> {
     fs::canonicalize(&root.local_root).map_err(|_| ApiError::bad_request("file root not found"))
 }
 
-fn resolve_existing_path(root: &FileRootRecord, relative: &str) -> ApiResult<PathBuf> {
+pub(super) fn resolve_existing_path(root: &FileRootRecord, relative: &str) -> ApiResult<PathBuf> {
     let root_path = ensure_root_path(root)?;
     let target = if relative.is_empty() {
         root_path.clone()
@@ -890,6 +1071,14 @@ fn normalize_relative_path(path: Option<&str>) -> ApiResult<String> {
     Ok(path.to_string())
 }
 
+fn modified_at(metadata: &fs::Metadata) -> Option<String> {
+    metadata
+        .modified()
+        .ok()
+        .map(chrono::DateTime::<chrono::Utc>::from)
+        .map(|time| time.to_rfc3339())
+}
+
 fn file_record(
     root: &FileRootRecord,
     relative: &str,
@@ -901,11 +1090,21 @@ fn file_record(
     let public_link = rule
         .and_then(|rule| rule.public_token.as_deref())
         .filter(|_| is_public)
-        .map(public_token_url);
+        .map(|token| {
+            if rule.is_some_and(|row| row.password_hash.is_some()) {
+                public_token_url(token)
+            } else {
+                super::public_spaces::link_path("files", &root.key, relative)
+            }
+        });
     ManagedFileRecord {
         name: name.to_string(),
         path: relative.to_string(),
-        url: public_url(root, relative),
+        url: if root.key.starts_with("claurst.") {
+            String::new()
+        } else {
+            public_url(root, relative)
+        },
         public_url: public_link,
         visibility: if is_public {
             VISIBILITY_PUBLIC.to_string()
@@ -931,11 +1130,7 @@ fn file_record(
         } else {
             0
         },
-        updated_at: metadata
-            .modified()
-            .ok()
-            .map(chrono::DateTime::<chrono::Utc>::from)
-            .map(|time| time.to_rfc3339()),
+        updated_at: modified_at(metadata),
     }
 }
 
@@ -1100,7 +1295,20 @@ fn password_form_response(token: &str, error: Option<&str>) -> Response {
 <title>文件访问密码</title>
 <style>body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f3f6fb;margin:0;display:grid;place-items:center;min-height:100vh}}main{{width:min(420px,calc(100vw - 32px));background:#fff;border-radius:14px;box-shadow:0 20px 60px rgba(15,23,42,.14);padding:28px}}input,button{{box-sizing:border-box;width:100%;height:42px;border-radius:8px;font-size:16px}}input{{border:1px solid #cbd5e1;padding:0 12px}}button{{margin-top:14px;border:0;background:#2563eb;color:#fff;font-weight:700}}</style>
 </head>
-<body><main><h1>请输入访问密码</h1>{error_html}<form method="post" action="/public/files/{token}"><input name="password" type="password" autofocus autocomplete="current-password"><button type="submit">访问文件</button></form></main></body>
+<body><main><h1>请输入访问密码</h1>{error_html}<form method="post" action="/public/files/{token}"><input name="password" type="password" autofocus autocomplete="current-password"><button type="submit">访问文件</button></form></main>
+<script>
+const grant = new URLSearchParams(location.hash.slice(1)).get("access");
+if (grant) {{
+  history.replaceState(null, "", location.pathname);
+  const form = document.querySelector("form");
+  const field = document.createElement("input");
+  field.type = "hidden";
+  field.name = "access";
+  field.value = grant;
+  form.append(field);
+  form.submit();
+}}
+</script></body>
 </html>"#,
         token = percent_encode_segment(token),
     );
@@ -1150,7 +1358,7 @@ fn ascii_filename_fallback(file_name: &str) -> String {
     }
 }
 
-fn percent_encode_segment(segment: &str) -> String {
+pub(super) fn percent_encode_segment(segment: &str) -> String {
     let mut encoded = String::new();
     for byte in segment.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -1324,5 +1532,27 @@ mod tests {
                 .saturating_add(1),
         );
         assert!(validate_editable_content(&oversized).is_err());
+    }
+}
+
+#[cfg(test)]
+mod root_form_tests {
+    use super::validate_roots;
+    use serde_json::json;
+    #[test]
+    fn roots_accept_existing_records_and_reject_ambiguous_mappings() {
+        let row = json!({"name":"公共资源","key":"assets","url_path":"/assets","local_root":"storage/files","enabled":true});
+        assert!(validate_roots(&json!([row]).to_string()).is_ok());
+        assert!(validate_roots("[]").is_ok());
+        for (key, url) in [
+            ("assets", "/other"),
+            ("new", "/assets/"),
+            ("new", "/../files"),
+            ("new", "relative"),
+            ("new", "/"),
+        ] {
+            let second = json!({"name":"私有","key":key,"url_path":url,"local_root":"other","enabled":false});
+            assert!(validate_roots(&json!([row, second]).to_string()).is_err());
+        }
     }
 }

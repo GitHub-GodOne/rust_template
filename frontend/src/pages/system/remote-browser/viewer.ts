@@ -31,8 +31,10 @@ export function normalizeAddress(input: string) {
 }
 
 export function viewport(canvas: HTMLCanvasElement) {
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
+  // Local zoom never renegotiates the remote viewport.
+  const container = canvas.parentElement ?? canvas;
+  const w = container.clientWidth;
+  const h = container.clientHeight;
   if (!w || !h) return null;
   const scale = Math.min(1, 1920 / w, 1200 / h);
   return {
@@ -201,13 +203,8 @@ export function bindViewer(
     | undefined;
   let lastTap = { time: 0, x: 0, y: 0 };
   let frame = 0;
-  const point = (event: MouseEvent) => {
-    const bounds = canvas.getBoundingClientRect();
-    return {
-      x: ((event.clientX - bounds.left) * canvas.width) / bounds.width,
-      y: ((event.clientY - bounds.top) * canvas.height) / bounds.height,
-    };
-  };
+  const point = (event: MouseEvent) =>
+    framePoint(canvas, event.clientX, event.clientY);
   const pointer = (
     action: "down" | "up" | "move",
     e: PointerEvent,
@@ -237,6 +234,14 @@ export function bindViewer(
   canvas.addEventListener(
     "pointerdown",
     (e) => {
+      if (
+        e.pointerType === "touch" &&
+        (!e.isPrimary ||
+          canvas.parentElement?.classList.contains("is-trackpad"))
+      ) {
+        touch = undefined;
+        return;
+      }
       if (!e.isPrimary) return;
       e.preventDefault();
       cancelAnimationFrame(frame);
@@ -326,5 +331,23 @@ export function bindViewer(
     cancelAnimationFrame(frame);
     abort.abort();
     unbind();
+  };
+}
+
+export function framePoint(
+  canvas: HTMLCanvasElement,
+  clientX: number,
+  clientY: number,
+) {
+  const bounds = canvas.getBoundingClientRect();
+  const scale = Math.min(
+    bounds.width / canvas.width,
+    bounds.height / canvas.height,
+  );
+  const left = bounds.left + (bounds.width - canvas.width * scale) / 2;
+  const top = bounds.top + (bounds.height - canvas.height * scale) / 2;
+  return {
+    x: Math.max(0, Math.min(canvas.width - 1, (clientX - left) / scale)),
+    y: Math.max(0, Math.min(canvas.height - 1, (clientY - top) / scale)),
   };
 }

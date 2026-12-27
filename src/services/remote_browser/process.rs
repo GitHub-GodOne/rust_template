@@ -126,6 +126,10 @@ pub(super) struct Browser {
     profile_arg: std::ffi::OsString,
     #[cfg(windows)]
     relaunched: Option<super::windows::Relaunched>,
+    #[cfg(target_os = "linux")]
+    _runtime: TempDir,
+    #[cfg(target_os = "linux")]
+    startup: super::startup::StartupLog,
     profile: Option<TempDir>,
     port_file: PathBuf,
 }
@@ -133,10 +137,33 @@ pub(super) struct Browser {
 impl Browser {
     #[cfg(test)]
     pub(super) fn launch(path: &Path) -> std::io::Result<Self> {
-        Self::start(path, None, false)
+        Self::start(path, None, false, true, None, None)
     }
 
-    pub(super) fn start(path: &Path, saved: Option<&Path>, restore: bool) -> std::io::Result<Self> {
+    pub(super) fn start(
+        path: &Path,
+        saved: Option<&Path>,
+        restore: bool,
+        cdp: bool,
+        proxy: Option<&str>,
+        display: Option<(&str, &Path)>,
+    ) -> std::io::Result<Self> {
+        Self::launch_with_policy(path, saved, restore, cdp, proxy, display, false)
+    }
+
+    pub(super) fn reader(path: &Path, proxy: &str) -> std::io::Result<Self> {
+        Self::launch_with_policy(path, None, false, true, Some(proxy), None, true)
+    }
+
+    fn launch_with_policy(
+        path: &Path,
+        saved: Option<&Path>,
+        restore: bool,
+        cdp: bool,
+        proxy: Option<&str>,
+        display: Option<(&str, &Path)>,
+        restricted: bool,
+    ) -> std::io::Result<Self> {
         let mut directory = tempfile::Builder::new();
         directory.prefix("gpt-browser-");
         #[cfg(unix)]
@@ -152,10 +179,42 @@ impl Browser {
             Some(directory.tempdir()?)
         };
         let mut cmd = Command::new(path);
+        if cdp {
+            cmd.args([
+                "--headless",
+                "--remote-debugging-address=127.0.0.1",
+                "--remote-debugging-port=0",
+            ]);
+        } else if display.is_some() {
+            cmd.args([
+                "--ozone-platform=x11",
+                "--window-position=0,0",
+                "--disable-session-crashed-bubble",
+            ]);
+        }
+        #[cfg(windows)]
+        if !cdp {
+            cmd.args([
+                "--disable-gpu",
+                "--disable-features=CalculateNativeWinOcclusion",
+            ]);
+        }
+        if restricted {
+            // The guest browser must not resolve names or implicitly skip the egress filter.
+            cmd.args([
+                "--proxy-bypass-list=<-loopback>",
+                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                "--disable-quic",
+                "--disable-background-timer-throttling",
+            ]);
+        }
+        if let Some(server) = proxy {
+            cmd.arg(format!("--proxy-server={server}"));
+        } else {
+            cmd.arg("--no-proxy-server");
+        }
         cmd.args([
-            "--headless",
-            "--remote-debugging-address=127.0.0.1",
-            "--remote-debugging-port=0",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-background-networking",
@@ -211,11 +270,10 @@ impl Browser {
             cmd.arg("--restore-last-session");
         }
         #[cfg(target_os = "linux")]
-        let home = if needs_service_account() {
-            super::linux::restrict(cmd.as_std_mut(), &home)?
-        } else {
-            home
-        };
+        let (home, runtime) = super::linux::configure(cmd.as_std_mut(), &home)?;
+        if let Some((name, auth)) = display {
+            cmd.env("DISPLAY", name).env("XAUTHORITY", auth);
+        }
         if saved.is_some() {
             // Never connect to the endpoint from a previous process.
             match std::fs::remove_file(home.join("DevToolsActivePort")) {
@@ -231,7 +289,15 @@ impl Browser {
         }
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        #[cfg(target_os = "linux")]
+        cmd.stderr(Stdio::piped());
         let child = cmd.spawn()?;
+        #[cfg(target_os = "linux")]
+        let (child, startup) = {
+            let mut child = child;
+            let startup = super::startup::StartupLog::capture(child.stderr.take());
+            (child, startup)
+        };
         let tracked = child_processes::track(&child);
         Ok(Self {
             child,
@@ -242,6 +308,10 @@ impl Browser {
             profile_arg,
             #[cfg(windows)]
             relaunched: None,
+            #[cfg(target_os = "linux")]
+            _runtime: runtime,
+            #[cfg(target_os = "linux")]
+            startup,
             port_file: home.join("DevToolsActivePort"),
             profile,
         })
@@ -278,7 +348,19 @@ impl Browser {
                 return Ok(());
             }
         }
-        Err(Failure::Exited(status.code()).into())
+        let error = anyhow::Error::new(Failure::Exited(status.code()));
+        #[cfg(target_os = "linux")]
+        let error = error.context(self.startup.details(status).await);
+        Err(error)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn window_pid(&self) -> Option<u32> {
+        #[cfg(windows)]
+        if let Some(browser) = &self.relaunched {
+            return Some(browser.pid);
+        }
+        self.child.id()
     }
 
     pub(super) async fn endpoint(&mut self) -> anyhow::Result<String> {
@@ -290,6 +372,16 @@ impl Browser {
                 }
             }
             sleep(Duration::from_millis(60)).await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn request_close(&mut self) {
+        if let Some(pid) = self.child.id() {
+            // SAFETY: the child is owned here and has not yet been reaped.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
         }
     }
 

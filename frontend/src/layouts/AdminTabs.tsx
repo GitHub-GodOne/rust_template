@@ -1,5 +1,6 @@
+import { CloseOutlined } from "@ant-design/icons";
 import { useQueryClient } from "@tanstack/react-query";
-import { Tabs } from "antd";
+import { Button, Drawer, Tabs } from "antd";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
@@ -27,7 +28,10 @@ function fallbackLabel(pathname: string) {
   );
 }
 
-export function AdminTabs() {
+export function AdminTabs({
+  open,
+  close,
+}: { open: boolean; close: () => void }) {
   const cache = useQueryClient();
   const user = useAuthStore((state) => state.user?.pid);
   const codes = useAuthStore((state) => state.transactionCodes);
@@ -69,6 +73,9 @@ export function AdminTabs() {
       return;
     }
 
+    if (targetKey === "/admin/system/claurst") {
+      window.dispatchEvent(new Event("claurst:close"));
+    }
     if (targetKey === "/admin/system/remote-browser") {
       window.dispatchEvent(new Event("remote-browser:close"));
     }
@@ -98,38 +105,71 @@ export function AdminTabs() {
     });
   };
 
+  const items = tabs.map((path) => {
+    const menu = findMenuByPath(path, visibleMenus);
+    const label = menu ? tData(menu.label) : fallbackLabel(path);
+    const parent = path.startsWith("/admin/system/content/articles/")
+      ? "/admin/system/content"
+      : path;
+    const title = transactionLabel(
+      parent,
+      menu?.key ?? parent.split("/").pop() ?? parent,
+      label,
+      codes,
+    );
+    return {
+      key: path,
+      label: title,
+      closable: path !== homePath,
+    };
+  });
+  const go = (key: string) => {
+    close();
+    navigate(tabUrls.current.get(key) ?? key);
+  };
   return (
-    <div className="admin-tabs-bar">
-      <Tabs
-        hideAdd
-        type="editable-card"
-        size="small"
-        activeKey={activePath}
-        items={tabs.map((path) => {
-          const menu = findMenuByPath(path, visibleMenus);
-          const label = menu ? tData(menu.label) : fallbackLabel(path);
-          const parent = path.startsWith("/admin/system/content/articles/")
-            ? "/admin/system/content"
-            : path;
-          const title = transactionLabel(
-            parent,
-            menu?.key ?? parent.split("/").pop() ?? parent,
-            label,
-            codes,
-          );
-          return {
-            key: path,
-            label: title,
-            closable: path !== homePath,
-          };
-        })}
-        onChange={(key) => navigate(tabUrls.current.get(key) ?? key)}
-        onEdit={(targetKey, action) => {
-          if (action === "remove" && typeof targetKey === "string") {
-            closeTab(targetKey);
-          }
-        }}
-      />
-    </div>
+    <>
+      <Drawer
+        placement="bottom"
+        height="min(72dvh,600px)"
+        rootClassName="mobile-open-tabs"
+        open={open}
+        title={t("已打开的标签页")}
+        onClose={close}
+      >
+        {items.map((item) => (
+          <div key={item.key} className="mobile-tab-row">
+            <Button
+              type="text"
+              aria-current={activePath === item.key ? "page" : undefined}
+              onClick={() => go(item.key)}
+            >
+              {item.label}
+            </Button>
+            {item.closable && (
+              <Button
+                type="text"
+                aria-label={t("关闭标签页 {0}", item.label)}
+                icon={<CloseOutlined />}
+                onClick={() => closeTab(item.key)}
+              />
+            )}
+          </div>
+        ))}
+      </Drawer>
+      <div className="admin-tabs-bar">
+        <Tabs
+          hideAdd
+          type="editable-card"
+          size="small"
+          activeKey={activePath}
+          items={items}
+          onChange={go}
+          onEdit={(k, action) => {
+            if (action === "remove" && typeof k === "string") closeTab(k);
+          }}
+        />
+      </div>
+    </>
   );
 }

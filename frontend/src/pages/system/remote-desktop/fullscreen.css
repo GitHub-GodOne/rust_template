@@ -1,0 +1,41 @@
+/* Keep portaled controls above the session but hide the admin navigation. */
+body.remote-workspace-full {
+	overflow: hidden;
+}
+body.remote-workspace-full
+	:is(
+		.admin-dock,
+		.admin-dock-hotzone,
+		.admin-dock-reveal,
+		.admin-header,
+		.admin-tabs-bar
+	) {
+	display: none !important;
+}
+body.remote-workspace-full :is(.admin-main-layout, .admin-content-shell) {
+	z-index: auto;
+}
+body.remote-workspace-full .admin-content {
+	transform: none;
+	animation: none;
+}
+body.remote-workspace-full :is(.ssh-page, .vnc-page) {
+	position: fixed;
+	inset: var(--workspace-visible-top, var(--ssh-viewport-offset-top, 0px)) 0
+		auto;
+	height: var(--workspace-visible-height, var(--ssh-viewport-height, 100dvh));
+	z-index: 900;
+	overflow: hidden;
+	background: #080b10;
+}
+body.remote-workspace-full .ssh-page .ssh-workspace,
+body.remote-workspace-full .vnc-page .vnc-workspace {
+	/* The bottom Dock reserves space via higher-specificity layout selectors. */
+	height: 100% !important;
+	min-height: 0;
+}
+body.remote-workspace-full .ssh-workspace .ssh-terminal-card,
+body.remote-workspace-full .vnc-workspace .vnc-viewer-card {
+	border: 0;
+	border-radius: 0;
+}

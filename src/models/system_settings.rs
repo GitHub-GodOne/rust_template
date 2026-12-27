@@ -18,7 +18,7 @@ pub async fn im_limit(db: &DatabaseConnection) -> Result<usize, DbErr> {
 const BYTES_PER_MIB: i64 = 1024 * 1024;
 
 pub async fn string_value(
-    db: &DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
     key: &str,
     default_value: &str,
 ) -> Result<String, DbErr> {

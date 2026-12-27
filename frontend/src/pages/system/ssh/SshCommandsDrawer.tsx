@@ -47,6 +47,7 @@ type SshCommandsDrawerProps = {
   loading: boolean;
   saving: boolean;
   canRun: boolean;
+  remoteDesktop?: boolean;
   /** Prefills a new command, e.g. with what is typed in the command bar. */
   draftCommand?: string;
   onClose: () => void;
@@ -61,6 +62,7 @@ export function SshCommandsDrawer({
   loading,
   saving,
   canRun,
+  remoteDesktop = false,
   draftCommand,
   onClose,
   onSave,
@@ -89,7 +91,7 @@ export function SshCommandsDrawer({
         : {
             name: "",
             command: draftCommand?.trim() ?? "",
-            auto_enter: true,
+            auto_enter: !remoteDesktop,
             run_on_connect: false,
           },
     );
@@ -110,7 +112,7 @@ export function SshCommandsDrawer({
       name: values.name.trim(),
       command: values.command.replace(/\s+$/, ""),
       auto_enter: values.auto_enter,
-      run_on_connect: values.run_on_connect,
+      run_on_connect: !remoteDesktop && values.run_on_connect,
     };
     const next = editing
       ? commands.map((item) => (item.id === editing.id ? entry : item))
@@ -141,9 +143,11 @@ export function SshCommandsDrawer({
         }
       >
         <Typography.Paragraph type="secondary" className="ssh-commands-tip">
-          {t(
-            "命令只保存在你自己的账号下。点击运行会发送到当前终端；也可以在终端上方的快捷栏一键运行。开启“连接时自动执行”的命令会在每次新建终端会话时按列表顺序自动运行。",
-          )}
+          {remoteDesktop
+            ? t("请先在远程桌面选中输入位置，运行时将模拟键入命令。")
+            : t(
+                "命令只保存在你自己的账号下。点击运行会发送到当前终端；也可以在终端上方的快捷栏一键运行。开启“连接时自动执行”的命令会在每次新建终端会话时按列表顺序自动运行。",
+              )}
         </Typography.Paragraph>
         <List<SshQuickCommand>
           loading={loading}
@@ -186,7 +190,7 @@ export function SshCommandsDrawer({
                   <Typography.Text strong ellipsis>
                     {item.name}
                   </Typography.Text>
-                  {item.run_on_connect && (
+                  {!remoteDesktop && item.run_on_connect && (
                     <Tag color="blue">{t("连接时执行")}</Tag>
                   )}
                   {!item.auto_enter && <Tag>{t("不自动回车")}</Tag>}
@@ -289,20 +293,26 @@ export function SshCommandsDrawer({
             name="auto_enter"
             label={t("自动回车执行")}
             valuePropName="checked"
-            extra={t("关闭后只把命令填入终端，方便修改参数后再回车")}
+            extra={
+              remoteDesktop
+                ? undefined
+                : t("关闭后只把命令填入终端，方便修改参数后再回车")
+            }
           >
             <Switch />
           </Form.Item>
-          <Form.Item
-            name="run_on_connect"
-            label={t("连接时自动执行")}
-            valuePropName="checked"
-            extra={t(
-              "每次新建终端会话后自动运行（总会回车执行），重新接入已有会话时不会重复运行；适合 export 环境变量、cd 到项目目录等",
-            )}
-          >
-            <Switch />
-          </Form.Item>
+          {!remoteDesktop && (
+            <Form.Item
+              name="run_on_connect"
+              label={t("连接时自动执行")}
+              valuePropName="checked"
+              extra={t(
+                "每次新建终端会话后自动运行（总会回车执行），重新接入已有会话时不会重复运行；适合 export 环境变量、cd 到项目目录等",
+              )}
+            >
+              <Switch />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
     </>

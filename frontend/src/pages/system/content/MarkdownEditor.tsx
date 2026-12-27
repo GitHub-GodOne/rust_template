@@ -1,90 +1,70 @@
-import { Button, Segmented, Space } from "antd";
-import MarkdownIt from "markdown-it";
-import { useDeferredValue, useMemo, useRef, useState } from "react";
+import MDEditor, { commands as c, type ICommand } from "@uiw/react-md-editor";
+import { Grid } from "antd";
+import { useMemo } from "react";
+import rehypeSanitize from "rehype-sanitize";
 import { t } from "../../../i18n";
+import { useThemeStore } from "../../../stores/theme";
 import "./article-editor.css";
 
-const markdown = new MarkdownIt({ html: false, linkify: true });
-const formats = [
-  [t("标题"), "## ", ""],
-  [t("粗体"), "**", "**"],
-  [t("列表"), "- ", ""],
-  [t("代码块"), "\n```\n", "\n```\n"],
-  [t("链接"), "[", "](https://)"],
-];
+function tool(command: ICommand, label: string): ICommand {
+  return {
+    ...command,
+    buttonProps: { ...command.buttonProps, title: label, "aria-label": label },
+  };
+}
 
 export function MarkdownEditor({
   value = "",
   onChange,
   id,
 }: { value?: string; onChange?: (text: string) => void; id?: string }) {
-  const area = useRef<HTMLTextAreaElement>(null);
-  const [mode, setMode] = useState("split");
-  const deferred = useDeferredValue(value);
-  const rendered = useMemo(() => markdown.render(deferred), [deferred]);
-  function wrap(before: string, after: string) {
-    const el = area.current;
-    if (!el) return;
-    const { selectionStart: start, selectionEnd: end } = el;
-    onChange?.(
-      value.slice(0, start) +
-        before +
-        value.slice(start, end) +
-        after +
-        value.slice(end),
-    );
-    requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(start + before.length, end + before.length);
-    });
-  }
+  const theme = useThemeStore((s) => s.resolved);
+  const wide =
+    Grid.useBreakpoint().md ?? window.matchMedia("(min-width: 768px)").matches;
+  const toolbar = useMemo(
+    () => [
+      tool(c.title, t("标题")),
+      tool(c.bold, t("粗体")),
+      tool(c.italic, t("斜体")),
+      tool(c.strikethrough, t("删除线")),
+      tool(c.hr, t("分隔线")),
+      c.divider,
+      tool(c.link, t("链接")),
+      tool(c.image, t("图片")),
+      tool(c.quote, t("引用")),
+      tool(c.code, t("行内代码")),
+      tool(c.codeBlock, t("代码块")),
+      tool(c.table, t("表格")),
+      c.divider,
+      tool(c.unorderedListCommand, t("无序列表")),
+      tool(c.orderedListCommand, t("有序列表")),
+      tool(c.checkedListCommand, t("任务列表")),
+    ],
+    [],
+  );
+  const modes = useMemo(
+    () => [
+      tool(c.codeEdit, t("编辑")),
+      tool(c.codeLive, t("对照")),
+      tool(c.codePreview, t("预览")),
+      tool(c.fullscreen, t("全屏")),
+    ],
+    [],
+  );
   return (
-    <div className="article-markdown">
-      <div className="article-editor-tools">
-        <Space wrap size={2}>
-          {formats.map(([label, before, after]) => (
-            <Button
-              key={label}
-              type="text"
-              size="small"
-              disabled={mode === "preview"}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => wrap(before, after)}
-            >
-              {label}
-            </Button>
-          ))}
-        </Space>
-        <Segmented
-          value={mode}
-          onChange={setMode}
-          options={[
-            { label: t("编辑"), value: "edit" },
-            { label: t("对照"), value: "split" },
-            { label: t("预览"), value: "preview" },
-          ]}
-        />
-      </div>
-      <div className={`article-panes mode-${mode}`}>
-        {mode !== "preview" && (
-          <textarea
-            id={id}
-            ref={area}
-            aria-label="Markdown"
-            spellCheck={false}
-            value={value}
-            onChange={(e) => onChange?.(e.target.value)}
-          />
-        )}
-        {mode !== "edit" && (
-          <div
-            className="article-preview"
-            aria-label={t("预览")}
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: markdown-it escapes raw HTML and validates link protocols.
-            dangerouslySetInnerHTML={{ __html: rendered }}
-          />
-        )}
-      </div>
+    <div className="article-markdown" data-color-mode={theme}>
+      <MDEditor
+        key={wide ? "wide" : "small"}
+        value={value}
+        onChange={(next) => onChange?.(next ?? "")}
+        textareaProps={{ id, spellCheck: false, "aria-label": t("正文") }}
+        preview={wide ? "live" : "edit"}
+        height={wide ? 520 : 400}
+        minHeight={260}
+        commands={toolbar}
+        extraCommands={modes}
+        previewOptions={{ skipHtml: true, rehypePlugins: [rehypeSanitize] }}
+      />
     </div>
   );
 }

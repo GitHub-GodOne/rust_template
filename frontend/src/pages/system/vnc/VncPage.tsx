@@ -1,17 +1,16 @@
-import { useShortcut } from "../../../layouts/shortcuts/ShortcutProvider";
+import { WorkspaceHome } from "../../../layouts/WorkspaceHome";
+import { RemoteFullscreenButton, useRemoteFullscreen } from "../remote-desktop/RemoteFullscreen";
 import { receiveRemoteText } from "./remoteClipboard";
 import { useRemotePaste } from "./useRemotePaste";
 import {
   AppstoreOutlined,
-  ArrowLeftOutlined,
   CloseOutlined,
+  CompressOutlined,
   DeleteOutlined,
   DesktopOutlined,
   DisconnectOutlined,
   ExpandOutlined,
   FontSizeOutlined,
-  FullscreenExitOutlined,
-  FullscreenOutlined,
   KeyOutlined,
   LinkOutlined,
   MoreOutlined,
@@ -20,8 +19,9 @@ import {
   SnippetsOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
-import type { ViewportState } from "../remote-desktop/remoteViewport";
-import { ViewportZoomBadge } from "../remote-desktop/ViewportZoomBadge";
+import { useLayoutEffect } from "react";
+import { CommandsButton, RemoteCommands } from "../remote-desktop/RemoteCommands";
+import { useRemoteKeyboard } from "../remote-desktop/useRemoteKeyboard";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -40,7 +40,6 @@ import {
 } from "antd";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import {
   buildVncSessionWebSocketUrl,
   closeVncSession,
@@ -132,6 +131,7 @@ type AttachSessionResult = "attached" | "stale" | "failed";
 
 type VncViewerHostProps = {
   connection: VncConnection | null;
+  keyboardPinned: boolean;
   sessionId: string;
   active: boolean;
   status: VncStatus;
@@ -261,6 +261,7 @@ function initialState(): InitialVncState {
 
 const VncViewerHost = memo(function VncViewerHost({
   connection,
+  keyboardPinned,
   sessionId,
   active,
   status,
@@ -275,14 +276,28 @@ const VncViewerHost = memo(function VncViewerHost({
   const pointerRef = useRef<HTMLSpanElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const trackpadCursorRef = useRef<HTMLSpanElement | null>(null);
-  const [view, setView] = useState<ViewportState>();
+  useLayoutEffect(() => {
+    if (!active || status !== "connected" || !showLocalPointer)
+      pointerRef.current?.classList.remove("is-visible");
+  },[active,status,showLocalPointer]);
+  useLayoutEffect(() => {
+    if (!connection) return;
+    connection.setViewerActive(active && status === "connected");
+    return () => connection.setViewerActive(false);
+  },[connection,active,status]);
+  useLayoutEffect(() => {
+    if (connection) connection.focusOnClick = !keyboardPinned;
+  },[connection,keyboardPinned]);
   useEffect(() => {
     if (!connection || !active || status !== "connected") return;
-    const refresh = () => setView(connection.view);
     connection.viewport.layout();
-    refresh();
-    connection.addEventListener("viewportchange", refresh);
-    return () => connection.removeEventListener("viewportchange", refresh);
+    // A soft keyboard shrinks the stage before noVNC's debounced scaling runs.
+    // Apply the new geometry before the cursor hook follows the remote point.
+    const observer = new ResizeObserver(() => connection.viewport.layout());
+    if (stageRef.current) observer.observe(stageRef.current);
+    return () => {
+      observer.disconnect();
+    };
   }, [connection, active, status]);
   useVncPointerModes({
     stageRef,
@@ -328,7 +343,7 @@ const VncViewerHost = memo(function VncViewerHost({
   return (
     <div
       ref={stageRef}
-      data-remote-clipboard={active && status === "connected" ? "vnc:" + sessionId : undefined}
+      data-remote-clipboard={active && status === "connected" ? `vnc:${sessionId}` : undefined}
       className={`vnc-viewer-stage${rightClickArmed ? " is-right-click-armed" : ""}${trackpad ? " is-trackpad" : ""}`}
       style={{ display: active ? "block" : "none" }}
       onPointerDown={updatePointer}
@@ -344,8 +359,6 @@ const VncViewerHost = memo(function VncViewerHost({
       <div ref={bindRef} className="vnc-viewer-host" />
       <span ref={pointerRef} className="vnc-local-pointer" aria-hidden="true" />
       <TrackpadCursor ref={trackpadCursorRef} />
-      {status === "connected" && view?.zoomed &&
-        <ViewportZoomBadge scale={view.scale} onFit={() => connection?.viewport.fit()} />}
       {status !== "connected" ? (
         <div className="vnc-viewer-state" aria-live="polite">
           <DesktopOutlined />
@@ -395,9 +408,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   const [rememberCredentials, setRememberCredentials] = useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
   const [resolution, changeResolution] = useResolutionPreference(vncResolutionStorageKey, () => "auto");
-  const [viewerExpanded, setViewerExpanded] = useState(false);
-  const toggleFullscreen = () => setViewerExpanded(current => !current);
-  useShortcut("remoteFullscreen", toggleFullscreen, visible);
+  const fullscreen = useRemoteFullscreen(visible);
   const [trackpad, setTrackpad] = useState(() =>
     storedFlag(vncTrackpadStorageKey, prefersTrackpad),
   );
@@ -407,6 +418,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   const [showQuickBar, setShowQuickBar] = useState(() =>
     storedFlag(vncQuickBarStorageKey, () => true),
   );
+  const [commandsOpen, setCommandsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const [rightClickArmed, setRightClickArmed] = useState(false);
@@ -427,20 +439,13 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   // Hides the admin chrome (header, dock) that would cover the remote screen.
   useEffect(() => {
     if (!visible) {
+      setCommandsOpen(false);
       return;
     }
     document.body.classList.add("vnc-viewer-open");
     return () => document.body.classList.remove("vnc-viewer-open");
   }, [visible]);
 
-  useEffect(() => {
-    document.body.classList.toggle(
-      "vnc-viewer-expanded",
-      visible && viewerExpanded,
-    );
-    return () => document.body.classList.remove("vnc-viewer-expanded");
-  }, [visible, viewerExpanded]);
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const targetsQuery = useQuery({
@@ -569,7 +574,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
         rfb.addEventListener("clipboard", (event: Event) => {
           const text = (event as CustomEvent<{ text?: string }>).detail?.text;
           if (typeof text === "string" && runtimesRef.current.get(session.id)?.rfb === rfb) {
-            receiveRemoteText("vnc:" + session.id, text);
+            receiveRemoteText(`vnc:${session.id}`, text);
             setRemoteClipboards((current) => ({
               ...current,
               [session.id]: text,
@@ -831,28 +836,6 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
       }
     };
   }, []);
-
-  useEffect(() => {
-    if (!viewerExpanded) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setViewerExpanded(false);
-      }
-    };
-    const frame = requestAnimationFrame(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("keydown", handleKeyDown);
-      requestAnimationFrame(() => {
-        window.dispatchEvent(new Event("resize"));
-      });
-    };
-  }, [viewerExpanded]);
 
   const addBlankSession = useCallback(() => {
     const id = sessionId();
@@ -1126,7 +1109,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   );
 
   useRemotePaste({
-    session: visible && activeSession?.status === "connected" ? "vnc:" + activeSession.id : null,
+    session: visible && activeSession?.status === "connected" ? `vnc:${activeSession.id}` : null,
     write: pasteToRemote,
     strokes: sendStrokes,
     release: (key) => activeRfb()?.sendKey(key.keysym, key.code, false),
@@ -1147,13 +1130,10 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
     [activeRfb],
   );
 
-  const openMobileKeyboard = useCallback(() => {
-    if (!activeSession || activeSession.status !== "connected") {
-      message.warning(t("请先连接 VNC 会话"));
-      return;
-    }
-    mobileKeyboardRef.current?.focus({ preventScroll: true });
-  }, [activeSession]);
+  const keyboard = useRemoteKeyboard(
+    workspaceRef, mobileKeyboardRef,
+    visible && activeSession?.status === "connected" ? activeSession.id : undefined,
+  );
 
   const sessionTitle = (session: VncSession, index: number) => {
     const serverSession = session.serverSessionId
@@ -1181,17 +1161,10 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
   return (
     <div ref={pageRef} className="vnc-page">
       <div ref={workspaceRef} className="vnc-workspace">
-        <div
-          className={`vnc-viewer-shell${viewerExpanded ? " is-expanded" : ""}`}
-        >
+        <div className="vnc-viewer-shell">
           <section className="vnc-viewer-card">
             <div className="vnc-mobile-header">
-              <Button
-                type="text"
-                icon={<ArrowLeftOutlined />}
-                aria-label={t("退出 VNC")}
-                onClick={() => navigate("/admin/dashboard")}
-              />
+              <WorkspaceHome />
               <div className="vnc-mobile-title">
                 <Typography.Text strong>
                   {selectedTarget?.name ?? activeSession?.targetName ?? "VNC"}
@@ -1203,6 +1176,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                 </Typography.Text>
               </div>
               <Space size={2}>
+                <RemoteFullscreenButton {...fullscreen} mobile />
                 <Button
                   type="text"
                   icon={<DesktopOutlined />}
@@ -1213,9 +1187,11 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                 <Button
                   type="text"
                   icon={<FontSizeOutlined />}
-                  aria-label={t("打开键盘")}
+                  aria-pressed={keyboard.pinned}
+                  onMouseDown={event=>event.preventDefault()}
+                  aria-label={keyboard.pinned?t("关闭键盘"):t("打开键盘")}
                   disabled={activeSession?.status !== "connected"}
-                  onClick={openMobileKeyboard}
+                  onClick={keyboard.toggle}
                 />
                 <Button
                   type="text"
@@ -1376,6 +1352,17 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                     onClick={() => setClipboardOpen(true)}
                   />
                 </Tooltip>
+                <Tooltip title={t("适应窗口")}>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<CompressOutlined />}
+                    disabled={!activeConnected}
+                    aria-label={t("适应窗口")}
+                    onClick={() => activeRfb()?.viewport.fit()}
+                  />
+                </Tooltip>
+                <CommandsButton compact onClick={()=>setCommandsOpen(true)} />
                 <Tooltip title={t("快捷键")}>
                   <Button
                     type="text"
@@ -1400,21 +1387,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                     onClick={toggleQuickBar}
                   />
                 </Tooltip>
-                <Tooltip title={viewerExpanded ? t("退出全屏") : t("全屏显示")}>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={
-                      viewerExpanded ? (
-                        <FullscreenExitOutlined />
-                      ) : (
-                        <FullscreenOutlined />
-                      )
-                    }
-                    aria-label={viewerExpanded ? t("退出全屏") : t("全屏显示")}
-                    onClick={toggleFullscreen}
-                  />
-                </Tooltip>
+                <RemoteFullscreenButton {...fullscreen} />
                 <Popconfirm
                   title={t("关闭共享会话？")}
                   description={t("其他设备上打开的这个会话也会断开")}
@@ -1446,7 +1419,8 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                     connection={runtimesRef.current.get(session.id)?.rfb ?? null}
                     key={session.id}
                     sessionId={session.id}
-                    active={state.activeSessionId === session.id}
+                    active={visible && state.activeSessionId === session.id}
+                    keyboardPinned={keyboard.pinned && state.activeSessionId === session.id}
                     status={session.status}
                     errorMessage={session.errorMessage}
                     trackpad={trackpad}
@@ -1470,7 +1444,8 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
                   trackpad={trackpad}
                   rightClickArmed={rightClickArmed}
                   latched={latched}
-                  onOpenKeyboard={openMobileKeyboard}
+                  keyboardOpen={keyboard.pinned}
+                  onOpenKeyboard={keyboard.toggle}
                   onToggleTrackpad={toggleTrackpad}
                   onToggleRightClick={() =>
                     setRightClickArmed((current) => !current)
@@ -1537,6 +1512,8 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
           />
           {resolutionField}
           <div className="vnc-mobile-control-grid">
+            <CommandsButton onClick={()=>{setMobileControlsOpen(false);setCommandsOpen(true)}}/>
+            <Button disabled={!activeConnected} onClick={()=>{activeRfb()?.viewport.fit();setMobileControlsOpen(false)}}>{t("适应窗口")}</Button>
             <Button
               type="primary"
               icon={<DesktopOutlined />}
@@ -1622,6 +1599,7 @@ export function VncPage({ visible = true }: { visible?: boolean }) {
           </div>
         </Space>
       </Drawer>
+      {commandsOpen && visible && <RemoteCommands protocol="vnc" connected={activeConnected} typeText={typeText} onClose={()=>setCommandsOpen(false)} />}
       <VncShortcutsDrawer
         open={shortcutsOpen}
         connected={activeConnected}

@@ -1,0 +1,30 @@
+name: Prepare Claurst
+description: Build the pinned interactive engine with its own workspace and lockfile
+runs:
+  using: composite
+  steps:
+    - name: Fetch Claurst sources
+      if: hashFiles('claurst/src-rust/Cargo.toml') == ''
+      uses: actions/checkout@v4
+      with:
+        repository: Kuberwastaken/claurst
+        ref: 79ab519c08355cb0520705a178da96a3babb12f4
+        path: claurst
+        persist-credentials: false
+    - name: Enable web tool discovery, task metering and questions
+      shell: bash
+      run: |
+        if [ ! -f claurst/src-rust/crates/core/src/web.rs ]; then
+          git -C claurst apply --ignore-space-change ../build_support/claurst-web.patch
+        fi
+    - name: Install dependencies for native audio on Linux
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libasound2-dev libxdo-dev pkg-config cmake
+    - name: Build the engine outside the backend workspace
+      shell: bash
+      env:
+        CARGO_PROFILE_DEV_DEBUG: "0"
+      run: cargo build --locked --manifest-path claurst/src-rust/Cargo.toml --target-dir target/claurst-engine -p claurst

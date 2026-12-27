@@ -75,7 +75,88 @@ pub(crate) async fn check_control_port(
     Ok(())
 }
 
-pub async fn start(id: i32, mode: &str, config: &str) -> Result<()> {
+pub(crate) async fn start(db: &DatabaseConnection, item: &profiles::Model) -> Result<()> {
+    let trace = uuid::Uuid::new_v4().to_string();
+    let label = format!("#{} · {} · {}", item.id, item.name, item.mode);
+    let result = launch(
+        db.clone(),
+        item.id,
+        &item.mode,
+        &item.config_toml,
+        label.clone(),
+        trace.clone(),
+    )
+    .await;
+    if let Err(error) = &result {
+        crate::models::admin_logs::runtime(
+            db,
+            "rathole",
+            &trace,
+            "start_failed",
+            "error",
+            &format!("{label} · 启动失败"),
+            Some(&rathole::events::reason(error)),
+        )
+        .await;
+    }
+    result
+}
+
+async fn collect(
+    db: DatabaseConnection,
+    label: String,
+    trace: String,
+    mut rx: tokio::sync::mpsc::Receiver<rathole::events::Event>,
+) {
+    use crate::models::admin_logs::runtime;
+    runtime(
+        &db,
+        "rathole",
+        &trace,
+        "starting",
+        "info",
+        &format!("{label} · 启动任务"),
+        None,
+    )
+    .await;
+    while let Some(event) = rx.recv().await {
+        let (level, title) = match event.kind {
+            "listening" => ("info", "开始监听"),
+            "connected" => ("info", "控制通道连接成功"),
+            "visitor" => ("info", "访客连接成功"),
+            "forward" => ("info", "本地服务连接成功"),
+            "retry" => ("error", "连接失败或中断，等待重试"),
+            "disconnected" => ("warn", "控制通道断开"),
+            "connection_error" => ("error", "连接异常"),
+            "data_error" => ("error", "数据通道异常"),
+            "handshake_timeout" => ("error", "握手超时"),
+            "handshake_error" => ("error", "握手失败"),
+            "accept_error" => ("error", "接收连接失败"),
+            "stopped" => ("info", "停止任务"),
+            _ => ("error", "任务异常退出"),
+        };
+        let message = format!("{label} · {title} {}", event.subject);
+        runtime(
+            &db,
+            "rathole",
+            &trace,
+            event.kind,
+            level,
+            message.trim(),
+            event.reason.as_deref(),
+        )
+        .await;
+    }
+}
+
+async fn launch(
+    db: DatabaseConnection,
+    id: i32,
+    mode: &str,
+    config: &str,
+    label: String,
+    trace: String,
+) -> Result<()> {
     validate(config, mode).await?;
     stop(id).await?;
     let dir = config_dir();
@@ -89,10 +170,26 @@ pub async fn start(id: i32, mode: &str, config: &str) -> Result<()> {
         client: mode == "client",
         genkey: None,
     };
+    // The bounded queue keeps storage latency away from the network loop.
+    let (events, receiver) = tokio::sync::mpsc::channel(512);
+    tokio::spawn(collect(db, label, trace, receiver));
     let task = tokio::spawn(async move {
-        if let Err(error) = rathole::run(cli, rx).await {
-            tracing::error!(profile_id = id, %error, "rathole profile stopped with error");
+        let result = rathole::events::observe(events.clone(), rathole::run(cli, rx)).await;
+        let reason = result.as_ref().err().map(rathole::events::reason);
+        if let Some(detail) = &reason {
+            tracing::error!(profile_id=id,error=%detail,"rathole profile stopped with error");
         }
+        let _ = events
+            .send(rathole::events::Event {
+                kind: if reason.is_some() {
+                    "failed"
+                } else {
+                    "stopped"
+                },
+                subject: String::new(),
+                reason,
+            })
+            .await;
     });
     running()
         .lock()
@@ -140,7 +237,7 @@ pub(crate) fn stage(
 
 pub(crate) async fn apply(db: &DatabaseConnection, item: &profiles::Model) -> Result<()> {
     let result = if item.enabled {
-        start(item.id, &item.mode, &item.config_toml).await
+        start(db, item).await
     } else {
         stop(item.id).await
     };

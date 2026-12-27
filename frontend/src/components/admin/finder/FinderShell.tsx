@@ -1,3 +1,4 @@
+import { WorkspaceHome } from "../../../layouts/WorkspaceHome";
 import {
   AppstoreOutlined,
   ArrowUpOutlined,
@@ -149,6 +150,7 @@ export function FinderShell({
     >
       <header className="finder-toolbar">
         <div className="finder-toolbar-nav">
+          <span className="finder-full-home"><WorkspaceHome/></span>
           {isMobile ? (
             <Button
               type="text"

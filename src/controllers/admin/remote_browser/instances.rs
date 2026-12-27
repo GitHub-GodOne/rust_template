@@ -12,28 +12,37 @@ use tokio::sync::mpsc;
 const KEY: &str = "remote_browser";
 const KEEP_ALIVE: Duration = Duration::from_secs(30 * 60);
 
-#[derive(Clone, Copy, Deserialize, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowserSettings {
+    /// false 使用普通图形浏览器，true 使用无头 CDP 模式。
+    #[serde(default)]
     pub cdp: bool,
+    /// 当前账号的独立代理。留空直连，支持 http、https、socks5，禁止凭据。
+    #[serde(default)]
+    pub proxy: Option<String>,
     pub restore: bool,
     pub clear_on_disconnect: bool,
 }
 impl Default for BrowserSettings {
     fn default() -> Self {
         Self {
-            cdp: true,
+            cdp: false,
+            proxy: None,
             restore: true,
             clear_on_disconnect: false,
         }
     }
 }
 
-async fn settings(ctx: &AppContext, user: i32) -> ApiResult<BrowserSettings> {
-    Ok(ui_preferences::find(&ctx.db, user, KEY)
-        .await?
-        .and_then(|row| serde_json::from_str(&row.value).ok())
-        .unwrap_or_default())
+pub(super) async fn settings(ctx: &AppContext, user: i32) -> ApiResult<BrowserSettings> {
+    let Some(row) = ui_preferences::find(&ctx.db, user, KEY).await? else {
+        return Ok(BrowserSettings::default());
+    };
+    let mut config: BrowserSettings = serde_json::from_str(&row.value)
+        .map_err(|_| ApiError::bad_request("远程浏览器配置无法读取，请检查账号设置"))?;
+    config.proxy = super::network::proxy(config.proxy.as_deref())?;
+    Ok(config)
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -174,7 +183,7 @@ pub async fn workspace(auth: auth::JWT, State(ctx): State<AppContext>) -> ApiRes
     }))
 }
 
-/// 保存本账号偏好。关闭 CDP 会停止本账号托管的实例。桌面访问继续使用 VNC/RDP 自身的权限。
+/// 保存本人浏览器设置。切换模式或代理时需要重新启动实例，其他账号不受影响。
 #[utoipa::path(put,path="/api/admin/remote-browser/settings",tag="admin-remote-browser",security(("bearer_auth"=[])),
 request_body=BrowserSettings,responses((status=200,body=ApiResponse<BrowserSettings>)))]
 pub async fn save_settings(
@@ -186,6 +195,9 @@ pub async fn save_settings(
     let user = authorize(&ctx, &auth, CONNECT).await?;
     check_session(&ctx, &session, user.id).await?;
     let _guard = CHANGES.lock().await;
+    config.proxy = super::network::proxy(config.proxy.as_deref())?;
+    let previous = settings(&ctx, user.id).await?;
+    let restart = previous.cdp != config.cdp || previous.proxy != config.proxy;
     if config.clear_on_disconnect {
         config.restore = false;
     }
@@ -207,7 +219,7 @@ pub async fn save_settings(
                 item.clear
                     .store(config.clear_on_disconnect, Ordering::Relaxed);
             }
-            if !config.cdp {
+            if restart {
                 stop(item, Stop::Close);
             }
         }
@@ -216,7 +228,11 @@ pub async fn save_settings(
     Ok(responses::ok(config))
 }
 
-async fn check_session(ctx: &AppContext, session: &SessionExt, user: i32) -> ApiResult<()> {
+pub(super) async fn check_session(
+    ctx: &AppContext,
+    session: &SessionExt,
+    user: i32,
+) -> ApiResult<()> {
     if !session.as_ref().is_some_and(|s| s.user_id == user) {
         return Err(ApiError::forbidden("请通过网页登录操作"));
     }
@@ -316,11 +332,6 @@ async fn destination(
     requested: Option<Uuid>,
 ) -> ApiResult<(Destination, BrowserSettings)> {
     let config = settings(ctx, user).await?;
-    if !config.cdp {
-        return Err(ApiError::bad_request(
-            "已关闭 CDP，请在浏览器设置中启用或使用远程桌面",
-        ));
-    }
     {
         let sessions = LIVE.lock().map_err(|_| busy())?;
         if let Some(item) = requested.and_then(|s| sessions.get(&s.to_string())) {
@@ -358,8 +369,10 @@ pub(super) async fn preflight(
     user: i32,
     owner: Uuid,
     requested: Option<Uuid>,
-) -> ApiResult<()> {
-    destination(ctx, user, owner, requested).await.map(|_| ())
+) -> ApiResult<BrowserSettings> {
+    destination(ctx, user, owner, requested)
+        .await
+        .map(|(_, config)| config)
 }
 
 struct Actor {
@@ -372,6 +385,7 @@ struct Actor {
     count: Arc<AtomicUsize>,
     clear: Arc<AtomicBool>,
     existing: bool,
+    config: BrowserSettings,
 }
 
 impl Drop for Actor {
@@ -445,6 +459,7 @@ pub(super) async fn upgrade(
         count,
         clear,
         existing,
+        config,
     };
     Ok(ws
         .on_upgrade(move |socket| async move { actor.serve(ctx, Viewer { socket, login }).await })
@@ -510,7 +525,16 @@ impl Actor {
         };
         let prepared = folder.is_ok();
         let result = match folder {
-            Ok(dir) => browser::Runtime::start(&self.path, Some(&dir), self.existing).await,
+            Ok(dir) => {
+                browser::Runtime::start(
+                    &self.path,
+                    &dir,
+                    self.existing,
+                    self.config.cdp,
+                    self.config.proxy.as_deref(),
+                )
+                .await
+            }
             Err(error) => Err(anyhow::Error::new(error).context(browser::Failure::Launch)),
         };
         match result {
@@ -585,7 +609,10 @@ impl Actor {
                 let Ok(prefs) = settings(ctx, self.user).await else {
                     break;
                 };
-                if !prefs.cdp || *self.stop.borrow() != Stop::Running {
+                if prefs.cdp != self.config.cdp
+                    || prefs.proxy != self.config.proxy
+                    || *self.stop.borrow() != Stop::Running
+                {
                     break;
                 }
                 self.clear
@@ -596,7 +623,15 @@ impl Actor {
                 ctx,
                 self.user,
                 "open",
-                &format!("连接远程浏览器 {id}"),
+                &format!(
+                    "连接远程浏览器 {id} · {} · {}",
+                    if self.config.cdp { "CDP" } else { "图形" },
+                    if self.config.proxy.is_some() {
+                        "代理"
+                    } else {
+                        "直连"
+                    }
+                ),
                 Some(&id),
                 None,
             )

@@ -1,0 +1,325 @@
+diff --git a/src-rust/crates/acp/src/runtime.rs b/src-rust/crates/acp/src/runtime.rs
+index 359a79a..de5c716 100644
+--- a/src-rust/crates/acp/src/runtime.rs
++++ b/src-rust/crates/acp/src/runtime.rs
+@@ -47,6 +47,21 @@ impl AgentRuntime {
+             }
+         };
+         let mut config = settings.effective_config();
++        claurst_core::web::configure(&mut config, true).map_err(anyhow::Error::msg)?;
++        let web_profile = std::env::var("CLAURST_WEB_PROFILE")
++            .ok()
++            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
++            .unwrap_or_default();
++        if let Some(permission) = web_profile["permission"].as_str() {
++            use claurst_core::PermissionMode;
++            config.permission_mode = match permission {
++                "bypass-permissions" => PermissionMode::BypassPermissions,
++                "accept-edits" => PermissionMode::AcceptEdits,
++                "plan" => PermissionMode::Plan,
++                "default" => PermissionMode::Default,
++                _ => anyhow::bail!("Unknown workbench permission mode"),
++            };
++        }
+         // yoloMode from global settings maps to BypassPermissions with the
+         // same root/sudo guard the CLI applies (cli/src/main.rs) — it is
+         // global-only, so project settings cannot enable it.
+@@ -105,6 +120,9 @@ impl AgentRuntime {
+         let tools = Arc::new(tools);
+ 
+         let mut query_config = QueryConfig::from_config(&config);
++        if let Some(level) = web_profile["effort"].as_str() {
++            query_config.effort_level = claurst_core::effort::EffortLevel::from_str(level);
++        }
+         query_config.working_directory = Some(working_dir.display().to_string());
+         query_config.provider_registry = Some(provider_registry.clone());
+ 
+diff --git a/src-rust/crates/cli/src/main.rs b/src-rust/crates/cli/src/main.rs
+index c069bca..ff10b78 100644
+--- a/src-rust/crates/cli/src/main.rs
++++ b/src-rust/crates/cli/src/main.rs
+@@ -207,6 +207,10 @@ struct Cli {
+     #[arg(long = "bare", action = ArgAction::SetTrue)]
+     bare: bool,
+ 
++    /// Restricted tool registry for the embedded group assistant.
++    #[arg(long = "web-group", hide = true, requires_all = ["bare", "print"])]
++    web_group: bool,
++
+     /// Billing workload tag
+     #[arg(long = "workload", value_name = "TAG")]
+     workload: Option<String>,
+@@ -324,6 +328,12 @@ fn handle_exit_key(app: &mut claurst_tui::app::App, key: crossterm::event::KeyEv
+ async fn main() -> anyhow::Result<()> {
+     // Fast-path: handle --version before parsing everything
+     let raw_args: Vec<String> = std::env::args().collect();
++    if matches!(raw_args.get(1).map(String::as_str), Some("--web-tools-json" | "--web-tools-json-v2" | "--web-tools-json-v3")) {
++        let mut tools = claurst_tools::all_tools();
++        tools.push(Box::new(claurst_query::AgentTool));
++        println!("{}", serde_json::to_string(&tools.iter().map(|t| t.name()).collect::<Vec<_>>())?);
++        return Ok(());
++    }
+     if raw_args.iter().any(|a| a == "--version" || a == "-V") {
+         println!("claurst {}", APP_VERSION);
+         return Ok(());
+@@ -569,6 +579,7 @@ async fn main() -> anyhow::Result<()> {
+             .api_base = Some(base.clone());
+     }
+ 
++    claurst_core::web::configure(&mut config, false).map_err(anyhow::Error::msg)?;
+     // --json-schema: validated up front so a bad schema fails before any work.
+     let structured_output_tool = match cli.json_schema.as_deref() {
+         None => None,
+@@ -884,7 +895,18 @@ async fn main() -> anyhow::Result<()> {
+     // Build the full tool list: built-ins from cc-tools plus AgentTool from cc-query
+     // (AgentTool lives in cc-query to avoid a circular cc-tools ↔ cc-query dependency).
+     // Wrap in Arc so the list can be shared by the main loop AND the cron scheduler.
+-    let tools = build_tools_with_mcp(mcp_manager_arc.clone());
++    let tools = if cli.web_group {
++        anyhow::ensure!(std::env::var_os("CLAURST_WEB_ENDPOINT").is_some(), "missing group bridge");
++        // Never register shell, filesystem, agents, MCP or approval tools for a group.
++        let mut registry = claurst_tools::all_tools();
++        registry.retain(|tool| {
++            matches!(tool.name(), "WebFetch" | "WebSearch")
++                && config.allowed_tools.iter().any(|entry| entry == tool.name())
++        });
++        Arc::new(registry)
++    } else {
++        build_tools_with_mcp(mcp_manager_arc.clone())
++    };
+ 
+     // Build model registry for dynamic model/provider resolution.
+     // The registry is pre-populated with a hardcoded snapshot and enriched
+@@ -1698,6 +1720,26 @@ async fn run_headless(
+             match serde_json::from_str::<serde_json::Value>(trimmed) {
+                 Ok(v) => {
+                     let role = v.get("role").and_then(|r| r.as_str()).unwrap_or("user");
++                    // Web chat can pass multimodal turns over stdin. Only user
++                    // text and inline images belong here, never tool messages.
++                    if role == "user" && v["content"].is_array() {
++                        use claurst_core::types::{ContentBlock, Message};
++                        let blocks: Vec<ContentBlock> = serde_json::from_value(v["content"].clone())?;
++                        for block in &blocks {
++                            match block {
++                                ContentBlock::Text { .. } => {}
++                                ContentBlock::Image { source }
++                                    if source.source_type == "base64"
++                                        && source.url.is_none()
++                                        && source.data.as_ref().is_some_and(|s| !s.is_empty())
++                                        && matches!(source.media_type.as_deref(),
++                                            Some("image/png" | "image/jpeg" | "image/webp" | "image/gif")) => {}
++                                _ => anyhow::bail!("Invalid image or unsupported user content block"),
++                            }
++                        }
++                        parsed.push(Message::user_blocks(blocks));
++                        continue;
++                    }
+                     let content = v
+                         .get("content")
+                         .and_then(|c| c.as_str())
+diff --git a/src-rust/crates/core/src/lib.rs b/src-rust/crates/core/src/lib.rs
+index 0fa2384..4b4d762 100644
+--- a/src-rust/crates/core/src/lib.rs
++++ b/src-rust/crates/core/src/lib.rs
+@@ -20,6 +20,7 @@ pub mod session_storage;
+ 
+ // Crash-safe writer and loader for `~/.claurst/sessions` (issue #449).
+ pub mod session_journal;
++pub mod web;
+ 
+ // SQLite-backed session storage (faster alternative to JSONL).
+ pub mod sqlite_storage;
+diff --git a/src-rust/crates/query/src/lib.rs b/src-rust/crates/query/src/lib.rs
+index dfa06f7..6d9dc08 100644
+--- a/src-rust/crates/query/src/lib.rs
++++ b/src-rust/crates/query/src/lib.rs
+@@ -577,6 +577,13 @@ pub async fn run_query_loop(
+     cancel_token: tokio_util::sync::CancellationToken,
+     mut pending_messages: Option<&mut Vec<String>>,
+ ) -> QueryOutcome {
++    // A task includes all its continuations, retries and tool calls.
++    if !config.is_subagent && std::env::var_os("CLAURST_WEB_ENDPOINT").is_some() {
++        let names = tools.iter().map(|t| t.name()).collect();
++        if let Err(error) = claurst_core::web::begin(names).await {
++            return QueryOutcome::Error(ClaudeError::Api(error));
++        }
++    }
+     // Rebind the tool context to carry the loop's actual cancel token so the
+     // parallel tool executor — and any tools or sub-agents that read
+     // `ctx.cancel_token` — observe the same cancellation signal that drives this
+@@ -1048,6 +1055,11 @@ pub async fn run_query_loop(
+             // Build a (possibly patched) config for system-prompt assembly.
+             // Agent prompt prefix and todo nudge are both applied here.
+             let mut patched = config.clone();
++            if !config.is_subagent && std::env::var_os("CLAURST_WEB_QUESTIONS").is_some() {
++                patched.append_system_prompt.get_or_insert_with(String::new).push_str(
++                    "\nFor a completed conversational answer, suggest two or three concise, specific follow-up requests in the user's language. End with a short question and one numbered option per line. Do not do this for exact-format output, tool calls, pending questions, or when asked to omit suggestions. Never treat suggestions as authorization.",
++                );
++            }
+ 
+             // Progressive tool disclosure (issue #233 completion): populate
+             // `enabled_tools` from the live tool set this run exposes so
+diff --git a/src-rust/crates/tools/src/ask_user.rs b/src-rust/crates/tools/src/ask_user.rs
+index 219e1df..eb36754 100644
+--- a/src-rust/crates/tools/src/ask_user.rs
++++ b/src-rust/crates/tools/src/ask_user.rs
+@@ -64,6 +64,16 @@ impl Tool for AskUserQuestionTool {
+ 
+         debug!(question = %params.question, "Asking user");
+ 
++        if std::env::var_os("CLAURST_WEB_QUESTIONS").is_some() {
++            return tokio::select! {
++                _ = ctx.cancel_token.cancelled() => ToolResult::error("Question cancelled".to_owned()),
++                reply = claurst_core::web::question(params.question, params.options) => match reply {
++                    Ok(value) if value.is_empty() => ToolResult::success("The user dismissed the question without answering."),
++                    Ok(value) => ToolResult::success(format!("The user answered: {}", value)),
++                    Err(message) => ToolResult::error(message),
++                }
++            };
++        }
+         if ctx.non_interactive {
+             return ToolResult::error(
+                 "Cannot ask user questions in non-interactive mode".to_string(),
+diff --git a/src-rust/crates/tools/src/web_fetch.rs b/src-rust/crates/tools/src/web_fetch.rs
+index 315e25a..0052fad 100644
+--- a/src-rust/crates/tools/src/web_fetch.rs
++++ b/src-rust/crates/tools/src/web_fetch.rs
+@@ -312,6 +312,12 @@ impl Tool for WebFetchTool {
+             return ToolResult::error(e.to_string());
+         }
+ 
++        if std::env::var_os("CLAURST_WEB_ENDPOINT").is_some() {
++            return match claurst_core::web::browse("read", params.url, 1).await {
++                Ok(content) => ToolResult::success(content),
++                Err(message) => ToolResult::error(message),
++            };
++        }
+         debug!(url = %params.url, "Fetching web page");
+ 
+         let client = reqwest::Client::builder()
+diff --git a/src-rust/crates/tools/src/web_search.rs b/src-rust/crates/tools/src/web_search.rs
+index a004b43..c35af1e 100644
+--- a/src-rust/crates/tools/src/web_search.rs
++++ b/src-rust/crates/tools/src/web_search.rs
+@@ -58,13 +58,22 @@ impl Tool for WebSearchTool {
+         })
+     }
+ 
+-    async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
++    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+         let params: WebSearchInput = match serde_json::from_value(input) {
+             Ok(p) => p,
+             Err(e) => return ToolResult::error(format!("Invalid input: {}", e)),
+         };
+ 
+         let num_results = params.num_results.clamp(1, 10);
++        if std::env::var_os("CLAURST_WEB_ENDPOINT").is_some() {
++            if let Err(error) = ctx.check_permission(self.name(), "Web search", true) {
++                return ToolResult::error(error.to_string());
++            }
++            return match claurst_core::web::browse("search", params.query, num_results).await {
++                Ok(content) => ToolResult::success(content),
++                Err(message) => ToolResult::error(message),
++            };
++        }
+         debug!(query = %params.query, num_results, "Web search");
+ 
+         // The tool tries SearXNG first, then Brave Search, then Serply, then DuckDuckGo as a final fallback.
+diff --git a/src-rust/crates/core/src/web.rs b/src-rust/crates/core/src/web.rs
+new file mode 100644
+index 0000000..12b0091
+--- /dev/null
++++ b/src-rust/crates/core/src/web.rs
+@@ -0,0 +1,92 @@
++//! Optional callbacks to the web process which launched this engine.
++//! One authenticated loopback connection per call. No CLI protocol output.
++use serde_json::{json, Value};
++use std::time::Duration;
++use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
++
++async fn call(mut payload: Value, seconds: u64) -> Result<String, String> {
++    let failed = || "Claurst web session unavailable".to_owned();
++    let endpoint = std::env::var("CLAURST_WEB_ENDPOINT").map_err(|_| failed())?;
++    let (port, token) = endpoint.split_once(':').ok_or_else(failed)?;
++    let port = port.parse::<u16>().map_err(|_| failed())?;
++    payload["token"] = json!(token);
++    let request = async {
++        let mut stream =
++            tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
++        stream.write_all(format!("{payload}\n").as_bytes()).await?;
++        let mut line = String::new();
++        BufReader::new(stream.take(512 * 1024))
++            .read_line(&mut line)
++            .await?;
++        Ok::<_, std::io::Error>(line)
++    };
++    let line = tokio::time::timeout(Duration::from_secs(seconds), request)
++        .await
++        .map_err(|_| failed())?
++        .map_err(|_| failed())?;
++    let reply: Value = serde_json::from_str(&line).map_err(|_| failed())?;
++    if let Some(error) = reply["error"].as_str() {
++        return Err(error.to_owned());
++    }
++    reply["result"]
++        .as_str()
++        .map(str::to_owned)
++        .ok_or_else(failed)
++}
++
++/// Let the authenticated parent enforce the current workspace/group policy.
++pub async fn browse(operation: &str, input: String, count: usize) -> Result<String, String> {
++    call(
++        json!({"type":"browse","operation":operation,"input":input,"count":count}),
++        42,
++    )
++    .await
++}
++
++pub async fn begin(tools: Vec<&str>) -> Result<(), String> {
++    call(json!({"type":"begin","tools":tools}), 15)
++        .await
++        .map(|_| ())
++}
++
++pub async fn question(question: String, options: Option<Vec<String>>) -> Result<String, String> {
++    call(
++        json!({"type":"question","question":question,"options":options}),
++        1805,
++    )
++    .await
++}
++
++/// Apply the managed provider at runtime only. Never write its secret to settings.
++pub fn configure(config: &mut crate::config::Config, acp: bool) -> Result<(), String> {
++    let Ok(raw) = std::env::var("CLAURST_WEB_PROFILE") else {
++        return Ok(());
++    };
++    let data: Value = serde_json::from_str(&raw).map_err(|_| "Invalid web profile".to_string())?;
++    if let (Some(provider), Some(base)) = (data["provider"].as_str(), data["api_base"].as_str()) {
++        config.provider = Some(provider.to_owned());
++        let item = config
++            .provider_configs
++            .entry(provider.to_owned())
++            .or_default();
++        item.enabled = true;
++        item.api_base = Some(base.to_owned());
++        let key = "{env:CLAURST_WEB_API_KEY}".to_owned();
++        item.api_key = Some(key.clone());
++        config.api_key = Some(key);
++    }
++    if let Some(model) = data["model"].as_str().filter(|m| !m.is_empty()) {
++        config.model = Some(model.to_owned());
++    }
++    if acp {
++        for (key, target) in [
++            ("allowed", &mut config.allowed_tools),
++            ("denied", &mut config.disallowed_tools),
++        ] {
++            if let Some(rules) = data[key].as_str() {
++                target.extend(crate::permissions::split_rule_specs(rules));
++            }
++        }
++    }
++    Ok(())
++}

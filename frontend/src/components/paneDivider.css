@@ -1,0 +1,54 @@
+.pane-divider {
+	position: relative;
+	flex: 0 0 7px;
+	background: var(--ant-color-fill-quaternary, #8881);
+}
+.pane-resize-handle {
+	position: absolute;
+	inset: 0 -3px;
+	cursor: col-resize;
+	touch-action: none;
+	user-select: none;
+}
+.pane-resize-handle:is(:hover, :focus-visible) {
+	background: #8883;
+}
+.pane-divider > button.pane-divider-toggle {
+	position: absolute;
+	top: 50%;
+	width: 16px;
+	left: 50%;
+	z-index: 2;
+	height: 44px;
+	padding: 0;
+	transform: translate(-50%, -50%);
+	border: 0;
+	border-radius: 4px;
+	font-size: 10px;
+
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity .16s ease;
+	background: #78736e;
+	color: #fff;
+	cursor: pointer;
+}
+
+.pane-collapsed > .pane-divider {
+	flex-basis: 9px;
+	cursor: pointer;
+}
+.pane-collapsed > .pane-divider > button.pane-divider-toggle {
+	left: 0;
+	transform: translateY(-50%);
+}
+.pane-divider:is(:hover, :has(:focus-visible)) > button.pane-divider-toggle {
+	opacity: 1;
+	pointer-events: auto;
+}
+@media (hover: none) {
+	.pane-divider > button.pane-divider-toggle {
+		opacity: 1;
+		pointer-events: auto;
+	}
+}

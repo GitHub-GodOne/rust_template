@@ -85,6 +85,7 @@ impl Hooks for App {
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(shutdown.clone());
+        crate::controllers::admin::public_spaces::restore(ctx).await;
         crate::services::static_listeners::restore(ctx).await;
         crate::journal::sites::restore(ctx).await;
         tokio::select! {
@@ -99,9 +100,11 @@ impl Hooks for App {
     /// Commands still running would otherwise outlive the server.
     async fn on_shutdown(ctx: &AppContext) {
         crate::journal::sites::shutdown(ctx).await;
+        crate::controllers::admin::public_spaces::shutdown(ctx).await;
         crate::services::static_listeners::stop(ctx).await;
         crate::controllers::admin::remote_browser::shutdown().await;
         crate::services::child_processes::terminate_all().await;
+        crate::controllers::admin::claurst::shutdown();
     }
 
     async fn initializers(_ctx: &AppContext) -> Result<Vec<Box<dyn Initializer>>> {
@@ -112,6 +115,7 @@ impl Hooks for App {
         AppRoutes::with_default_routes() // controller routes below
             .add_route(controllers::auth::routes())
             .add_route(controllers::preferences::routes())
+            .add_route(controllers::bookmarks::routes())
             .add_route(controllers::profile::routes())
             .add_route(controllers::user_notifications::routes())
             .add_route(controllers::admin::routes())
@@ -123,6 +127,7 @@ impl Hooks for App {
 
     async fn after_routes(router: axum::Router, ctx: &AppContext) -> Result<axum::Router> {
         crate::journal::sites::install(ctx);
+        crate::controllers::admin::public_spaces::install(ctx);
         crate::services::static_listeners::install(ctx);
         crate::services::database_health::start_service_watchdog(ctx.db.clone());
         if !matches!(ctx.environment, Environment::Test) {

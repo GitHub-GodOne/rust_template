@@ -1,12 +1,14 @@
 //! Viewer tickets belong to one authenticated login. Instances belong to an account.
 #![allow(clippy::missing_errors_doc)]
 pub(crate) mod instances;
+pub(crate) mod network;
 pub(crate) use instances::shutdown;
 pub use instances::{
     close_instance, remove_instance, save_settings, workspace, BrowserInstance, BrowserSettings,
     BrowserWorkspace, TicketOptions,
 };
 pub(super) use instances::{close_remote_session, close_user_sessions, remote_sessions};
+pub use network::diagnostics;
 
 use super::{authorize, remote_sessions::RemoteSessionRecord, require_remote_reauth, SessionExt};
 use crate::{
@@ -49,6 +51,9 @@ pub struct BrowserStatus {
     pub install_package: Option<String>,
     pub installing: bool,
     pub install_error: Option<String>,
+    /// Linux 图形模式依赖是否齐全。其他系统使用本机图形环境。
+    pub display_ready: bool,
+    pub can_install_display: bool,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -109,11 +114,9 @@ fn browser_status(admin: bool) -> BrowserStatus {
         architecture: std::env::consts::ARCH.into(),
         installing: job.running,
         install_package,
-        install_error: if admin && browser.is_none() {
-            job.failure
-        } else {
-            None
-        },
+        display_ready: browser::install::display_ready(),
+        can_install_display: admin && browser::install::can_install_display(),
+        install_error: if admin { job.failure } else { None },
         available: reason.is_none(),
         browser,
         reason,
@@ -138,19 +141,27 @@ pub async fn install(
         ));
     }
     super::require_reauth(&ctx, &session).await?;
-    if browser::install::state().running || browser::executable().is_some() {
+    if browser::install::state().running {
         return Ok(responses::ok(browser_status(true)));
     }
-    let plan = browser::install::detect().ok_or_else(|| {
+    let graphical = !instances::settings(&ctx, user).await?.cdp;
+    if browser::executable().is_some() && (!graphical || browser::install::display_ready()) {
+        return Ok(responses::ok(browser_status(true)));
+    }
+    let plan = browser::install::for_mode(graphical).ok_or_else(|| {
         ApiError::bad_request(
             "当前环境不支持自动安装，请检查软件包管理器、运行权限和 REMOTE_BROWSER_BIN",
         )
     })?;
     if browser::install::begin() {
-        let name = plan.name();
+        let name = if graphical && !browser::install::display_ready() {
+            "图形浏览器环境"
+        } else {
+            plan.name()
+        };
         tokio::spawn(async move {
             audit(&ctx, user, "install_start", &format!("开始安装 {name}")).await;
-            let failure = match tokio::task::spawn_blocking(move || plan.run()).await {
+            let failure = match tokio::task::spawn_blocking(move || plan.run_for(graphical)).await {
                 Ok(Ok(())) => None,
                 Ok(Err(err)) => Some(err.to_string()),
                 Err(_) => Some("安装任务异常退出，请稍后重试".to_owned()),
@@ -196,7 +207,12 @@ pub async fn ticket(
             "服务器未安装可用浏览器，请安装 Chromium、Chrome 或 Edge，或设置 REMOTE_BROWSER_BIN",
         ));
     }
-    instances::preflight(&ctx, user.id, user.pid, options.instance_id).await?;
+    let config = instances::preflight(&ctx, user.id, user.pid, options.instance_id).await?;
+    if !config.cdp && !browser::install::display_ready() {
+        return Err(ApiError::bad_request(
+            "图形模式需要 Xvfb、x11vnc 和 xdotool，请由超级管理员安装或切换到 CDP 模式",
+        ));
+    }
     browser::prepare_account().await.map_err(|err| {
         tracing::warn!(user_id=user.id, reason=%err, "remote browser account unavailable");
         ApiError::bad_request(format!("无法准备浏览器专用账号，{err}"))
@@ -235,7 +251,7 @@ async fn validate(ctx: &AppContext, login: &Login) -> ApiResult<()> {
 }
 
 /// 通过 WebSocket 操作远程浏览器。Sec-WebSocket-Protocol 传 remote-browser-v1 和 ticket.加票据值。
-/// 接收 ready 后发送 JSON 导航、视口和键鼠事件。二进制帧为 JPEG，文本帧为状态。支持 new_tab、select_tab、close_tab，断开后按账号设置保留实例。
+/// CDP 模式收到 ready 后支持 JSON 导航、视口、键鼠与标签操作。Windows/macOS 图形模式收到 window 后支持导航和键鼠。二者使用 JPEG 帧。Linux 图形模式收到 graphical 后使用 RFB 二进制帧。图形模式使用原生标签，不启动 CDP。
 #[utoipa::path(get,path="/api/admin/remote-browser/ws",tag="admin-remote-browser",
 params(("Sec-WebSocket-Protocol"=String,Header,description="remote-browser-v1, ticket.<ticket>")),
 responses((status=101,description="升级至 remote-browser-v1"),(status=401,description="票据已过期或已使用"),(status=400,description="会话已达上限")))]

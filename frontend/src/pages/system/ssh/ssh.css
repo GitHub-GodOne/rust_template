@@ -498,8 +498,6 @@ textarea.ssh-command-input {
 }
 
 @media (max-width: 768px) {
-	body.ssh-terminal-open .admin-header,
-	body.ssh-terminal-open .admin-tabs-bar,
 	/* Full-screen phone terminal: the dock would cover the command bar. */
 		body.ssh-terminal-open
 		.admin-dock,

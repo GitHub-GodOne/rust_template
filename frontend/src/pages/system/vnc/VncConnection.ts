@@ -1,9 +1,6 @@
-import { attachViewportTouch } from "../remote-desktop/viewportTouch";
 import RFB, { type RfbGesture } from "@novnc/novnc";
-import {
-  RemoteViewport,
-  type ViewportState,
-} from "../remote-desktop/remoteViewport";
+import { RemoteViewport } from "../remote-desktop/remoteViewport";
+import { attachViewportTouch } from "../remote-desktop/viewportTouch";
 import type { RemoteResolution } from "./RemoteResolutionSelect";
 
 type Size = { w: number; h: number };
@@ -14,7 +11,6 @@ type Size = { w: number; h: number };
  */
 export class VncConnection extends RFB {
   readonly viewport: RemoteViewport;
-  view?: ViewportState;
   private readonly touch: ReturnType<typeof attachViewportTouch>;
 
   constructor(...args: ConstructorParameters<typeof RFB>) {
@@ -23,25 +19,28 @@ export class VncConnection extends RFB {
     this._screen.style.overflow = "hidden";
     this._canvas.style.margin = "0";
     this._canvas.style.maxWidth = "none";
-    this.viewport = new RemoteViewport(
-      this._screen,
-      {
-        getElement: () => this._canvas,
-        getWidth: () => this._display.width,
-        getHeight: () => this._display.height,
-        getScale: () => this._display.scale,
-        scale: (value) => {
-          this._display.scale = value;
-        },
+    this.viewport = new RemoteViewport(this._screen, {
+      getElement: () => this._canvas,
+      getWidth: () => this._display.width,
+      getHeight: () => this._display.height,
+      getScale: () => this._display.scale,
+      scale: (value) => {
+        this._display.scale = value;
       },
-      (state) => {
-        this.view = state;
-        this.dispatchEvent(new Event("viewportchange"));
-      },
-    );
+    });
     this.touch = attachViewportTouch(this._screen, this.viewport);
     this.addEventListener("disconnect", this.touch.detach, { once: true });
     this.scaleViewport = true;
+  }
+
+  // noVNC draws its touch cursor on document.body, outside our hidden tab.
+  setViewerActive(active: boolean) {
+    const canvas = this._cursor._canvas;
+    canvas.style.opacity = active ? "" : "0";
+    if (!active) {
+      canvas.style.visibility = "hidden";
+      this.blur();
+    }
   }
 
   protected override _updateScale() {

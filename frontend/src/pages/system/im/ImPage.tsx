@@ -5,6 +5,7 @@ import {
   MessageOutlined,
   MoreOutlined,
   PlusOutlined,
+  RobotOutlined,
   SearchOutlined,
   TeamOutlined,
   UserAddOutlined,
@@ -28,7 +29,6 @@ import {
 } from "antd";
 import {
   type DragEvent,
-  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -56,30 +56,25 @@ import {
   renameImGroup,
   sendImFile,
   sendImText,
+  setImClaurst,
 } from "../../../api/admin/im";
 import { t } from "../../../i18n";
+import { useShortcut } from "../../../layouts/shortcuts/ShortcutProvider";
+import { useWorkspaceViewport } from "../../../layouts/useWorkspaceViewport";
+import { useAuthStore } from "../../../stores/auth";
 import { createClientId } from "../../../utils/clientId";
 import { reportError, showValidationHint } from "../../../utils/diagnostics";
-import { useWorkspaceViewport } from "../../../layouts/useWorkspaceViewport";
-import { useConversationDraft } from "./imDraft";
-import { ImComposer } from "./ImComposer";
 import { ConversationDivider } from "./ConversationDivider";
-import { useShortcut } from "../../../layouts/shortcuts/ShortcutProvider";
-import { useAuthStore } from "../../../stores/auth";
-import { ContactPicker, ImAvatar, MessageBody } from "./ImParts";
-import { dividerTime, listTime, messagePreview, systemText } from "./imFormat";
+import { ImComposer } from "./ImComposer";
+import { ContactPicker, ImAvatar } from "./ImParts";
+import { MessageRows, mergeMessages } from "./MessageRows";
+import { useConversationDraft } from "./imDraft";
+import { listTime, messagePreview } from "./imFormat";
 import "./im.css";
 
 const PAGE_SIZE = 50;
 function errorText(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback;
-}
-
-function mergeMessages(old: ImMessage[], incoming: ImMessage[]) {
-  if (incoming.length === 0) return old;
-  const byId = new Map(old.map((item) => [item.id, item]));
-  for (const item of incoming) byId.set(item.id, item);
-  return [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
 type Upload = { key: string; name: string; percent: number };
@@ -92,12 +87,24 @@ type ChatPaneProps = {
   onActivity: () => void;
 };
 
-function ConversationPreview({ conversation }: { conversation: ImConversation }) {
-  const { text } = useConversationDraft(conversation.viewer_id, conversation.id);
-  return <span className="im-conversation-preview">
-    {text.trim() ? <><span className="im-draft-label">[{t("草稿")}]</span> {text.trim()}</> :
-      messagePreview(conversation.last_message, conversation)}
-  </span>;
+function ConversationPreview({
+  conversation,
+}: { conversation: ImConversation }) {
+  const { text } = useConversationDraft(
+    conversation.viewer_id,
+    conversation.id,
+  );
+  return (
+    <span className="im-conversation-preview">
+      {text.trim() ? (
+        <>
+          <span className="im-draft-label">[{t("草稿")}]</span> {text.trim()}
+        </>
+      ) : (
+        messagePreview(conversation.last_message, conversation)
+      )}
+    </span>
+  );
 }
 
 function ChatPane({
@@ -171,7 +178,8 @@ function ChatPane({
   }, [catchUp, id, merge]);
 
   // Reading the open chat clears its unread badge.
-  const lastId = messages.at(-1)?.id;
+  const latest = messages.at(-1);
+  const lastId = latest?.id;
   const [visibleTick, setVisibleTick] = useState(0);
   useEffect(() => {
     const handle = () => setVisibleTick((tick) => tick + 1);
@@ -364,52 +372,12 @@ function ChatPane({
                 {t("还没有消息，打个招呼吧")}
               </div>
             ) : null}
-            {messages.map((item, index) => {
-              const divider = dividerTime(
-                item.created_at,
-                messages[index - 1]?.created_at,
-              );
-              const time = divider ? (
-                <div className="im-time">{divider}</div>
-              ) : null;
-              if (item.kind === "system") {
-                return (
-                  <Fragment key={item.id}>
-                    {time}
-                    <div className="im-system">{systemText(item.content)}</div>
-                  </Fragment>
-                );
-              }
-              const mine = item.sender_id === viewerId;
-              return (
-                <Fragment key={item.id}>
-                  {time}
-                  <div className={`im-row${mine ? " is-mine" : ""}`}>
-                    <ImAvatar
-                      id={item.sender_id ?? 0}
-                      name={item.sender_name}
-                      size={36}
-                    />
-                    <div className="im-bubble-column">
-                      {isGroup && !mine ? (
-                        <span className="im-sender">
-                          {item.sender_name ?? t("已删除用户")}
-                        </span>
-                      ) : null}
-                      <div
-                        className={`im-bubble is-${item.kind}`}
-                        title={new Date(item.created_at).toLocaleString()}
-                      >
-                        <MessageBody
-                          message={item}
-                          onMediaLoad={scrollToBottomIfStuck}
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </Fragment>
-              );
-            })}
+            <MessageRows
+              messages={messages}
+              viewerId={viewerId}
+              isGroup={isGroup}
+              scrollToBottomIfStuck={scrollToBottomIfStuck}
+            />
           </>
         )}
       </div>
@@ -423,7 +391,15 @@ function ChatPane({
           ))}
         </div>
       ) : null}
-      <ImComposer viewer={viewerId} conversation={id} limit={detail?.max_message_chars} onSend={sendDraft} onFiles={sendFiles} />
+      <ImComposer
+        botReply={latest?.kind === "claurst" ? latest.content : undefined}
+        bot={!!(isGroup && detail?.claurst_available && detail.claurst_enabled)}
+        viewer={viewerId}
+        conversation={id}
+        limit={detail?.max_message_chars}
+        onSend={sendDraft}
+        onFiles={sendFiles}
+      />
       {dragging ? (
         <div className="im-drop-hint">{t("松开即可发送文件")}</div>
       ) : null}
@@ -451,6 +427,9 @@ function ConversationSettings({
   onStartGroup,
 }: SettingsProps) {
   const [name, setName] = useState("");
+  const superAdmin = useAuthStore((s) =>
+    s.roles.some((r) => r.code === "super_admin"),
+  );
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -579,6 +558,40 @@ function ConversationSettings({
               </button>
             )}
           </div>
+          {(detail.claurst_enabled || isOwner || superAdmin) && (
+            <div className="im-bot-setting">
+              <RobotOutlined />
+              <div>
+                <strong>Claurst</strong>
+                <div>
+                  <Typography.Text type="secondary">
+                    {!detail.claurst_available
+                      ? t("系统设置中尚未启用机器人")
+                      : detail.claurst_enabled
+                        ? t("发送 @Claurst 和任务内容")
+                        : t("群聊机器人")}
+                  </Typography.Text>
+                </div>
+              </div>
+              {(isOwner || superAdmin) && (
+                <Button
+                  loading={busy}
+                  disabled={
+                    !detail.claurst_available && !detail.claurst_enabled
+                  }
+                  danger={detail.claurst_enabled}
+                  onClick={() =>
+                    run(
+                      () => setImClaurst(detail.id, !detail.claurst_enabled),
+                      onChanged,
+                    )
+                  }
+                >
+                  {detail.claurst_enabled ? t("移除") : t("添加")}
+                </Button>
+              )}
+            </div>
+          )}
           <Popconfirm
             title={t("退出后将不再收到此群消息，确定退出？")}
             onConfirm={() =>
@@ -608,7 +621,10 @@ function ConversationSettings({
 }
 
 export function ImPage() {
-  const user = useAuthStore(state => state.user?.pid);
+  const managePublic = useAuthStore((s) =>
+    s.roles.some((role) => role.code === "super_admin"),
+  );
+  const user = useAuthStore((state) => state.user?.pid);
   const queryClient = useQueryClient();
   const [params, setParams] = useSearchParams();
   const activeId = Number(params.get("c")) || undefined;
@@ -622,11 +638,15 @@ export function ImPage() {
   const navigate = useNavigate();
   // Compact touch devices requesting desktop sites use a wider viewport elsewhere in the admin.
   useLayoutEffect(() => {
-    const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    const meta = document.querySelector<HTMLMetaElement>(
+      'meta[name="viewport"]',
+    );
     if (!meta || meta.content.includes("width=device-width")) return;
     const previous = meta.content;
     meta.content = "width=device-width, initial-scale=1, viewport-fit=cover";
-    return () => { meta.content = previous; };
+    return () => {
+      meta.content = previous;
+    };
   }, []);
   const rootRef = useWorkspaceViewport();
   useShortcut("chatNew", () => setPicker("direct"));
@@ -729,8 +749,13 @@ export function ImPage() {
     <div ref={rootRef} className={`im-page${activeId ? " has-active" : ""}`}>
       <aside id="im-friends" className="im-sidebar">
         <div className="im-sidebar-head">
-          <Button className="im-back" type="text" icon={<ArrowLeftOutlined />}
-            aria-label={t("退出在线聊天")} onClick={() => navigate("/admin/dashboard")} />
+          <Button
+            className="im-back"
+            type="text"
+            icon={<ArrowLeftOutlined />}
+            aria-label={t("退出在线聊天")}
+            onClick={() => navigate("/admin/dashboard")}
+          />
           <Input
             allowClear
             prefix={<SearchOutlined />}
@@ -748,8 +773,19 @@ export function ImPage() {
                   label: t("发起单聊"),
                 },
                 { key: "group", icon: <TeamOutlined />, label: t("发起群聊") },
+                ...(managePublic
+                  ? [
+                      {
+                        key: "public",
+                        icon: <TeamOutlined />,
+                        label: t("公共群组管理"),
+                      },
+                    ]
+                  : []),
               ],
               onClick: ({ key }) => {
+                if (key === "public")
+                  return navigate("/admin/system/storage?tab=public");
                 setGroupSeed([]);
                 setPicker(key as "direct" | "group");
               },

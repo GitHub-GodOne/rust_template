@@ -48,6 +48,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: ./.github/actions/prepare-claurst
       - name: Build embedded admin and blog frontends
         run: |
           npm --prefix frontend ci
@@ -103,6 +104,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: ./.github/actions/prepare-claurst
       - name: Build embedded admin and blog frontends
         run: |
           npm --prefix frontend ci
@@ -111,6 +113,8 @@ jobs:
           npm --prefix frontend/journal run build
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
+      - name: Check the web protocol and command catalog against Claurst
+        run: node --test frontend/tests/claurst.test.cjs
       - name: Run cargo test
         uses: actions-rs/cargo@v1
         with:

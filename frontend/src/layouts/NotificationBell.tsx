@@ -1,6 +1,15 @@
 import { BellOutlined, CheckOutlined } from "@ant-design/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Badge, Button, Empty, Popover, Spin, Tooltip, Typography } from "antd";
+import {
+  Badge,
+  Button,
+  Drawer,
+  Empty,
+  Popover,
+  Spin,
+  Tooltip,
+  Typography,
+} from "antd";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
 import { useState } from "react";
@@ -25,7 +34,9 @@ const levelClass: Record<string, string> = {
   success: "is-success",
 };
 
-export function NotificationBell() {
+export function NotificationBell({
+  mobile = false,
+}: { mobile?: boolean } = {}) {
   const [open, setOpen] = useState(false);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -82,7 +93,7 @@ export function NotificationBell() {
   const panel = (
     <div className="notification-panel">
       <div className="notification-panel-header">
-        <Typography.Text strong>{t("通知")}</Typography.Text>
+        {!mobile && <Typography.Text strong>{t("通知")}</Typography.Text>}
         <Button
           type="link"
           size="small"
@@ -125,6 +136,38 @@ export function NotificationBell() {
     </div>
   );
 
+  const button = (
+    <Tooltip title={t("通知")}>
+      <Button
+        onClick={mobile ? () => setOpen(true) : undefined}
+        type="text"
+        className="admin-icon-button"
+        aria-label={unread > 0 ? t("通知（{0} 条未读）", unread) : t("通知")}
+        icon={
+          <Badge count={unread} size="small" overflowCount={99}>
+            <BellOutlined />
+          </Badge>
+        }
+      />
+    </Tooltip>
+  );
+  if (mobile)
+    return (
+      <>
+        {button}
+        <Drawer
+          placement="bottom"
+          height="min(76dvh, 580px)"
+          open={open}
+          onClose={() => setOpen(false)}
+          rootClassName="mobile-notifications"
+          styles={{ body: { padding: 0 }, header: { padding: "8px 12px" } }}
+          title={t("通知")}
+        >
+          {panel}
+        </Drawer>
+      </>
+    );
   return (
     <Popover
       content={panel}
@@ -135,18 +178,7 @@ export function NotificationBell() {
       arrow={false}
       overlayClassName="notification-popover"
     >
-      <Tooltip title={t("通知")}>
-        <Button
-          type="text"
-          className="admin-icon-button"
-          aria-label={unread > 0 ? t("通知（{0} 条未读）", unread) : t("通知")}
-          icon={
-            <Badge count={unread} size="small" overflowCount={99}>
-              <BellOutlined />
-            </Badge>
-          }
-        />
-      </Tooltip>
+      {button}
     </Popover>
   );
 }

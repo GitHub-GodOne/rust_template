@@ -80,6 +80,7 @@ import {
 import { Form } from "../../../components/Form";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StandardTablePagination } from "../../../components/admin/StandardTablePagination";
+import { BatchPublish } from "../../../components/admin/finder/BatchPublish";
 import { FinderItems } from "../../../components/admin/finder/FinderItems";
 import {
   FinderProgress,
@@ -101,8 +102,14 @@ import {
 import { useFinderUpload } from "../../../components/admin/finder/useFinderUpload";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
+import { copyText } from "../../../utils/copyText";
 import { reportError } from "../../../utils/diagnostics";
 import { decodeTextBlob } from "../../../utils/textEncoding";
+import {
+  lastStorage,
+  rememberStorage,
+  useStorageScope,
+} from "../storage/lastStorage";
 import {
   type ChunkUploadStage,
   extensionFromName,
@@ -118,6 +125,17 @@ function publicLink(record: UploadRecord) {
     (record.status !== "active" && record.status !== "external")
   ) {
     return null;
+  }
+  if (
+    record.storage_bucket_id &&
+    record.status === "active" &&
+    record.object_key
+  ) {
+    const path = record.object_key.split("/").map(encodeURIComponent).join("/");
+    return new URL(
+      `/public/content/library/${record.storage_bucket_id}/${path}`,
+      window.location.origin,
+    ).href;
   }
   const candidate = record.public_url?.trim() || record.url?.trim();
   if (candidate) {
@@ -351,6 +369,7 @@ export function UploadsPage() {
   const [fileForm] = Form.useForm<FileFormValues>();
   const [renameForm] = Form.useForm<RenameFormValues>();
   const queryClient = useQueryClient();
+  const storageScope = useStorageScope();
   const hasPermission = useAuthStore((state) => state.hasPermission);
   const navigate = useNavigate();
   const uploadTaskManager = useUploadTaskManager({
@@ -382,16 +401,32 @@ export function UploadsPage() {
   const selectedProfile = profiles.find((profile) => profile.id === profileId);
 
   useEffect(() => {
-    if (!profileId && profiles.length > 0) {
-      setProfileId(
-        profiles.find((profile) => profile.is_default)?.id ?? profiles[0].id,
-      );
+    if (!profilesQuery.data) return;
+    if (selectedProfile) {
+      rememberStorage(storageScope, "profile", selectedProfile.id);
+      return;
     }
-  }, [profileId, profiles]);
+    const fallback = profiles.find((p) => p.is_default) ?? profiles[0];
+    setProfileId(
+      fallback
+        ? lastStorage(
+            storageScope,
+            "profile",
+            profiles.map((p) => p.id),
+            fallback.id,
+          )
+        : undefined,
+    );
+    if (profileId) {
+      setBucketId(undefined);
+      setPrefix(undefined);
+      setSelectedKey(null);
+    }
+  }, [storageScope, profileId, selectedProfile, profiles, profilesQuery.data]);
 
   const bucketsQuery = useQuery({
     queryKey: ["admin-storage-buckets", profileId],
-    enabled: Boolean(profileId),
+    enabled: Boolean(selectedProfile),
     queryFn: () => fetchStorageBuckets(profileId ?? 0),
   });
   const buckets = bucketsQuery.data ?? [];
@@ -401,18 +436,32 @@ export function UploadsPage() {
   );
 
   useEffect(() => {
-    if (buckets.length === 0) {
-      setBucketId(undefined);
+    if (!selectedProfile || !bucketsQuery.data) return;
+    const key = `bucket.${selectedProfile.id}`;
+    if (selectedBucket) {
+      rememberStorage(storageScope, key, selectedBucket.id);
       return;
     }
-    if (!bucketId || !buckets.some((bucket) => bucket.id === bucketId)) {
-      setBucketId(
-        buckets.find((bucket) => bucket.is_default)?.id ?? buckets[0].id,
-      );
-      setPrefix(undefined);
-      setPage(1);
-    }
-  }, [bucketId, buckets]);
+    const fallback = buckets.find((b) => b.is_default) ?? buckets[0];
+    setBucketId(
+      fallback
+        ? lastStorage(
+            storageScope,
+            key,
+            buckets.map((b) => b.id),
+            fallback.id,
+          )
+        : undefined,
+    );
+    setPrefix(undefined);
+    setPage(1);
+  }, [
+    storageScope,
+    selectedBucket,
+    selectedProfile,
+    buckets,
+    bucketsQuery.data,
+  ]);
 
   useEffect(() => {
     if (hasPublicAccess) {
@@ -422,7 +471,7 @@ export function UploadsPage() {
 
   const browserQuery = useQuery({
     queryKey: ["admin-upload-browser", bucketId, prefix],
-    enabled: Boolean(bucketId),
+    enabled: Boolean(selectedBucket),
     queryFn: () => fetchUploadBrowser({ storage_bucket_id: bucketId, prefix }),
   });
 
@@ -500,6 +549,15 @@ export function UploadsPage() {
       bucketId,
       prefix,
     ],
+    // Wait for the saved selection to resolve before listing assets.
+    enabled:
+      profilesQuery.isSuccess &&
+      (!profiles.length ||
+        Boolean(
+          selectedProfile &&
+            bucketsQuery.isSuccess &&
+            (!buckets.length || selectedBucket),
+        )),
     queryFn: () =>
       fetchUploads({
         page,
@@ -947,12 +1005,7 @@ export function UploadsPage() {
       }
       return;
     }
-    try {
-      await navigator.clipboard.writeText(link);
-      message.success(t("公开链接已复制"));
-    } catch {
-      reportError(t("复制失败，请检查浏览器权限"));
-    }
+    await copyText(link);
   };
 
   const saveDownload = (blob: Blob, name: string) => {
@@ -1470,9 +1523,7 @@ export function UploadsPage() {
     },
     {
       key: "visibility",
-      label: hasPublicAccess
-        ? t("新上传文件的可见性")
-        : t("新上传文件的可见性（未配置公开地址）"),
+      label: t("新上传文件的可见性"),
       type: "group",
       children: [
         {
@@ -1541,6 +1592,25 @@ export function UploadsPage() {
         }}
         actions={
           <>
+            {bucketId && hasPermission("system:upload:update") && (
+              <BatchPublish
+                key={`${bucketId}:${prefix ?? ""}`}
+                kind="library"
+                bucket={bucketId}
+                items={files
+                  .filter(
+                    (file) =>
+                      file.storage_bucket_id === bucketId &&
+                      file.status === "active" &&
+                      file.visibility === "private",
+                  )
+                  .map((file) => ({
+                    key: String(file.id),
+                    name: file.original_name,
+                  }))}
+                refresh={refreshListing}
+              />
+            )}
             {canUpload ? (
               <Dropdown
                 menu={{ items: createMenuItems }}

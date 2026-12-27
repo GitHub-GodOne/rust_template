@@ -14,6 +14,8 @@ pub struct Model {
     pub name: Option<String>,
     #[sea_orm(unique)]
     pub direct_key: Option<String>,
+    #[serde(default)]
+    pub claurst_enabled: bool,
     pub last_message_at: Option<DateTimeWithTimeZone>,
     pub owner_id: Option<i32>,
 }

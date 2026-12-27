@@ -42,6 +42,7 @@ import { Form } from "../../../components/Form";
 import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { RuntimeHistory } from "../../../components/admin/RuntimeHistory";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
 import { reportFormValidation } from "../../../utils/diagnostics";
@@ -283,6 +284,7 @@ export function RatholePage() {
         title={t("内网穿透（Rathole）")}
         extra={
           <Space wrap className="rathole-page-actions">
+            <RuntimeHistory source="rathole" />
             <Button
               icon={<InfoCircleOutlined />}
               onClick={() => setHelpOpen(true)}

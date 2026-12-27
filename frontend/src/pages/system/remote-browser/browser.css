@@ -145,7 +145,8 @@
 	overflow: hidden;
 	background: #fff;
 }
-.rb-stage canvas {
+.rb-stage > canvas:not([hidden]) {
+	object-fit: contain;
 	display: block;
 	width: 100%;
 	height: 100%;
@@ -206,7 +207,7 @@ body.rb-viewer-open :is(.admin-dock, .admin-dock-hotzone, .admin-dock-reveal) {
 	border-radius: 0;
 }
 @media (max-width: 767px) {
-	body.rb-viewer-open :is(.admin-header, .admin-tabs-bar) {
+	body.rb-viewer-open .mobile-immersive :is(.admin-header, .admin-tabs-bar) {
 		display: none !important;
 	}
 	body.rb-viewer-open .admin-content-shell {
@@ -426,5 +427,181 @@ body.rb-viewer-open :is(.admin-dock, .admin-dock-hotzone, .admin-dock-reveal) {
 	.rb-actions .ant-btn {
 		padding: 0 7px;
 		gap: 4px;
+	}
+}
+
+.rb-graphical {
+	position: absolute;
+	inset: 0;
+	background: #101622;
+}
+.rb-graphical canvas {
+	touch-action: none;
+}
+.rb-mode {
+	display: grid;
+	gap: 9px;
+	margin-block: 18px;
+}
+.rb-mode .ant-segmented {
+	padding: 4px;
+}
+.rb-mode .ant-segmented label {
+	display: block;
+	padding: 3px 0;
+	border: none;
+}
+.rb-network-head,
+.rb-check,
+.rb-testing {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 14px 0;
+}
+.rb-network-head {
+	justify-content: space-between;
+}
+.rb-network-head > div {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.rb-network small {
+	display: block;
+	color: #63728a;
+	line-height: 1.6;
+	margin-top: 6px;
+}
+.rb-check {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) auto auto;
+	border-top: 1px solid #e8ecf1;
+	font-variant-numeric: tabular-nums;
+}
+.rb-check span:last-child {
+	color: #63728a;
+	text-align: right;
+	min-width: 64px;
+}
+.rb-bad {
+	color: #bd3044;
+}
+.rb-warn {
+	color: #945300;
+}
+.rb-ok {
+	color: #13804c;
+}
+.rb-change {
+	padding: 10px 12px;
+	border-radius: 9px;
+	color: #81500f;
+	background: #fff5dd;
+}
+@media (max-width: 480px) {
+	.rb-check {
+		gap: 6px;
+		font-size: 12px;
+		overflow-wrap: anywhere;
+	}
+	.rb-mode .ant-segmented label {
+		padding: 6px 0;
+	}
+}
+
+:root[data-theme="dark"] .remote-browser {
+	--rb-ink: #f2ede7;
+	--rb-muted: #c2bbb2;
+	--rb-line: #48413b;
+	--rb-accent: #ffb392;
+	background: #211f1c;
+}
+:root[data-theme="dark"] .rb-start {
+	background: radial-gradient(ellipse at top, #3a302a, transparent 70%), #1c1b19;
+}
+:root[data-theme="dark"] :is(.rb-strip, .rb-stage, .rb-address) {
+	background: #191816;
+}
+:root[data-theme="dark"]
+	:is(
+		.rb-tools,
+		.rb-tab.active,
+		.rb-welcome .rb-address,
+		.rb-address:focus-within
+	) {
+	background: #2b2825;
+	border-color: var(--rb-line);
+}
+:root[data-theme="dark"]
+	:is(
+		.rb-address input,
+		.rb-actions .ant-btn,
+		.rb-tools .ant-btn,
+		.rb-strip > .ant-btn
+	) {
+	color: #f2ede7;
+}
+:root[data-theme="dark"]
+	:is(.rb-actions .ant-btn:hover, .rb-tab:not(.active):hover) {
+	background: #494039;
+}
+:root[data-theme="dark"]
+	:is(
+		.rb-mode small,
+		.rb-options small,
+		.rb-network small,
+		.rb-instance small,
+		.rb-check span:last-child
+	),
+:root[data-theme="dark"] .rb-address input::placeholder {
+	color: #bdb7ae;
+}
+:root[data-theme="dark"] .rb-bad {
+	color: #ff9a99;
+}
+:root[data-theme="dark"] .rb-ok {
+	color: #8bdaab;
+}
+:root[data-theme="dark"] .rb-warn {
+	color: #f6cc82;
+}
+:root[data-theme="dark"] :is(.rb-change, .rb-notice) {
+	color: #fbd59b;
+	background: #45351f;
+}
+
+:root[data-theme="dark"]
+	:is(.rb-instance, .rb-options label, .rb-instances-summary, .rb-check) {
+	border-color: #49433d;
+}
+
+.rb-stage.is-trackpad .vnc-trackpad-cursor.is-visible {
+	opacity: 1;
+}
+.rb-gestures {
+	display: grid;
+	gap: 14px;
+	width: min(250px, 75vw);
+}
+.rb-gestures > div {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+}
+.rb-gestures .ant-btn,
+.rb-gestures .ant-segmented-item-label {
+	min-height: 38px;
+	line-height: 36px;
+}
+.rb-stage {
+	touch-action: none;
+}
+@media (max-width: 390px) {
+	.remote-browser .rb-tools .ant-btn,
+	.remote-browser .rb-strip > .ant-btn,
+	.remote-browser .rb-actions .ant-btn {
+		min-width: 34px;
+		width: 34px;
+		padding-inline: 0;
 	}
 }

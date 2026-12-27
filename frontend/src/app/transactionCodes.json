@@ -41,7 +41,9 @@
   "ddns": "410607",
   "http-client": "410608",
   "api-keys": "410609",
+  "claurst": "410612",
   "remote-browser": "410611",
   "certificates": "410610",
+  "bookmarks": "410105",
   "dock": "410104"
 }

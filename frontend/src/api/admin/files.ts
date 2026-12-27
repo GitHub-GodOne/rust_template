@@ -54,6 +54,7 @@ export type ManagedFileContentRecord = {
 };
 
 export type UpdateManagedFileContentParams = {
+  expected_updated_at?: string;
   root_key: string;
   path: string;
   content: string;
@@ -105,12 +106,16 @@ export async function uploadManagedFile(
   options: {
     root_key: string;
     path?: string | null;
+    attachment?: boolean;
+    publish?: boolean;
     onUploadProgress?: (percent: number) => void;
   },
 ) {
   const formData = new FormData();
   formData.append("file", file);
   formData.append("root_key", options.root_key);
+  if (options.publish) formData.append("publish", "1");
+  if (options.attachment) formData.append("attachment", "1");
   if (options.path) {
     formData.append("path", options.path);
   }

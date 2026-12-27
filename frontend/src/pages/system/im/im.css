@@ -1,9 +1,14 @@
 /* 在线聊天: conversation list on the left, the open chat on the right.
    Phones show one of the two at a time. */
 
+@media (min-width: 769px) and (hover: hover) {
+  body.dock-pos-bottom .admin-dock-visible .im-page {
+    --im-dock-room: var(--dock-space,72px);
+  }
+}
 .im-page {
 	display: flex;
-	height: calc(100dvh - var(--workspace-top, 120px) - 24px);
+	height: calc(100dvh - var(--workspace-top, 120px) - var(--im-dock-room,0px) - 24px);
 	min-height: 420px;
 	overflow: hidden;
 	border: 1px solid #e5e7eb;
@@ -13,8 +18,8 @@
 
 .im-sidebar {
 	display: flex;
-	width: var(--im-list-width, 300px);
-	flex: 0 0 var(--im-list-width, 300px);
+	width: var(--pane-width, 300px);
+	flex: 0 0 var(--pane-width, 300px);
 	min-width: 0;
 	flex-direction: column;
 	border-right: 1px solid #e5e7eb;
@@ -27,35 +32,7 @@
 	padding: 12px;
 }
 
-.im-list-collapsed > .im-sidebar { display: none; }
-.im-divider {
-	position: relative;
-	flex: 0 0 12px;
-	background: var(--ant-color-fill-quaternary, #8881);
-}
-.im-resize-handle {
-	position: absolute;
-	inset: 0;
-	cursor: col-resize;
-	touch-action: none;
-	user-select: none;
-}
-.im-resize-handle:is(:hover, :focus-visible) { background: #8883; }
-.im-divider-toggle {
-	position: absolute;
-	top: 50%;
-	width: 100%;
-	height: 44px;
-	padding: 0;
-	transform: translateY(-50%);
-	border: 0;
-	border-radius: 4px;
-	font-size: 10px;
-	color: inherit;
-	background: var(--ant-color-fill-secondary, #8883);
-	cursor: pointer;
-}
-
+.pane-collapsed > .im-sidebar { display: none; }
 .im-conversations {
 	flex: 1 1 auto;
 	min-height: 0;
@@ -718,7 +695,7 @@
 }
 
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
-	.im-divider { display: none; }
+
 	.admin-chat-open
 		:is(
 			.admin-header,
@@ -814,4 +791,50 @@
 	.im-input.ant-input {
 		padding: 4px 12px;
 	}
+}
+
+.im-bot-setting {
+ display:flex; gap:10px; align-items:center;
+}
+.im-bot-setting > div { flex:1; }
+.im-bot-setting > .anticon, .im-bot-avatar {
+ display:grid;
+ place-items:center;
+ border-radius:12px;
+ font-size:20px;
+ width:36px;
+ height:36px;
+ flex:none;
+ color:white;
+ background:#b65a38;
+}
+.im-bubble.is-claurst {border-inline-start:3px solid #c65f3d;}
+
+.im-composer .cl-choices {
+  display:flex;
+  flex-wrap: nowrap;
+  gap:8px;
+  margin:0;
+  padding: 8px 12px 0;
+  overflow-x:auto;
+  scrollbar-width:thin;
+}
+.im-composer .cl-choices button {
+  flex:none;
+  max-width:min(80vw, 380px);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  border:1px solid #80808040;
+  border-radius:16px;
+  padding:6px 12px;
+  color:inherit;
+  background:transparent;
+  cursor:pointer;
+}
+.im-composer .cl-choices button:hover {
+  background:#80808018;
+}
+@media (pointer:coarse) {
+  .im-composer .cl-choices button { min-height:44px; }
 }

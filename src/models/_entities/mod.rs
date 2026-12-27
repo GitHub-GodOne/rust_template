@@ -4,6 +4,7 @@ pub mod ai_image_generations;
 pub mod audit_log_rules;
 pub mod chat_message_attachments;
 pub mod chat_messages;
+pub mod claurst_preferences;
 pub mod command_api_keys;
 pub mod command_run_logs;
 pub mod command_runs;

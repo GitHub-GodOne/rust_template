@@ -177,7 +177,7 @@ export function Sidebar({
         width={282}
         closable={false}
         className="admin-mobile-drawer"
-        styles={{ body: { padding: 0, background: "#282623" } }}
+        styles={{ body: { padding: 0, background: "var(--admin-sidebar-bg)" } }}
       >
         <div className="admin-mobile-sidebar">
           <SidebarContent collapsed={false} onNavigate={onClose} />

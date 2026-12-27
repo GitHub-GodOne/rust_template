@@ -329,3 +329,142 @@ test("typed legacy VNC paste and unmount never send an extra Ctrl+V", () => {
   f.flush();
   assert.deepEqual(f.chords,[]);
 });
+
+test("software keyboard keeps the zoomed VNC cursor visible without any pointer movement", () => {
+  const visualViewport = Object.assign(new EventTarget(), { height: 720, offsetTop: 0 });
+  const window = Object.assign(new EventTarget(), { visualViewport, clearTimeout });
+  const callbacks = [];
+  const cleanups = [];
+  const stage = Object.assign(new EventTarget(), {
+    getBoundingClientRect: () => ({left:0,top:0,height:visualViewport.height,width:390}),
+  });
+  let top = 0;
+  const target = { getBoundingClientRect: () => ({left:0,top,height:1000,width:1000}) };
+  const cursor = {style:{},classList:{add(){},toggle(){},remove(){}}};
+  const {useVncPointerModes} = loadInputHelper("useVncPointerModes", {
+    window,
+    requestAnimationFrame: f => {callbacks.push(f);return callbacks.length;},
+    cancelAnimationFrame: ()=>{},
+    ResizeObserver: class {observe(){} disconnect(){}},
+  }, {react:{useRef:current=>({current}),useEffect:cb=>{const off=cb();if(off)cleanups.push(off);}}});
+  useVncPointerModes({
+    stageRef:{current:stage},cursorRef:{current:cursor},enabled:true,trackpad:true,
+    surface:{element:()=>target},
+    onCursorMove:(_,y)=>{top-=Math.max(0,y-visualViewport.height+48);},
+  });
+  callbacks.shift()();
+  assert.equal(top,0);
+  visualViewport.height=350;
+  visualViewport.dispatchEvent(new Event("resize"));
+  callbacks.shift()();
+  assert.equal(top,-198);
+  assert.match(cursor.style.transform,/302px/);
+  cleanups.forEach(f=>f());
+  visualViewport.dispatchEvent(new Event("resize"));
+  assert.equal(callbacks.length,0);
+});
+
+test("direct-touch VNC follows the tapped field after a keyboard resize", () => {
+  const visualViewport = new EventTarget();
+  const callbacks = [];
+  const cleanups = [];
+  const stage = new EventTarget();
+  let box = { left: -40, top: 0, width: 800, height: 600 };
+  const points = [];
+  const { useVncPointerModes } = loadInputHelper("useVncPointerModes", {
+    window: { visualViewport },
+    Element: class {},
+    requestAnimationFrame: fn => callbacks.push(fn),
+    cancelAnimationFrame: () => {},
+    ResizeObserver: class { observe() {} disconnect() {} },
+  }, { react: { useRef: current => ({ current }), useEffect: fn => {
+    const off = fn();
+    if (off) cleanups.push(off);
+  } } });
+  useVncPointerModes({
+    stageRef: { current: stage },
+    cursorRef: { current: null },
+    enabled: true,
+    trackpad: false,
+    surface: { element: () => ({ getBoundingClientRect: () => box }) },
+    onCursorMove: (x, y) => points.push([x, y]),
+  });
+  stage.dispatchEvent(Object.assign(new Event("pointerup"), {
+    isPrimary: true, pointerType: "touch", clientX: 160, clientY: 450,
+  }));
+  box = { left: -10, top: -20, width: 400, height: 300 };
+  visualViewport.dispatchEvent(new Event("resize"));
+  callbacks.shift()();
+  assert.deepEqual(points, [[90, 205]]);
+  cleanups.forEach(fn => fn());
+  visualViewport.dispatchEvent(new Event("resize"));
+  assert.equal(callbacks.length, 0);
+});
+
+test("only the inactive noVNC viewer's body cursor is suppressed", () => {
+  const { VncConnection } = loadInputHelper("VncConnection", {}, {
+    "@novnc/novnc": { default: class {} },
+    "../remote-desktop/remoteViewport": {},
+    "../remote-desktop/viewportTouch": {},
+  });
+  function viewer() {
+    const cursor = { style: {visibility: "visible", opacity: ""} };
+    return Object.assign(Object.create(VncConnection.prototype), {
+      _cursor: {_canvas: cursor},
+      blur() { this.blurred = true; },
+    });
+  }
+  const old = viewer(), current = viewer();
+  old.setViewerActive(false);
+  assert.ok(old.blurred);
+  assert.equal(old._cursor._canvas.style.opacity, "0");
+  assert.equal(current._cursor._canvas.style.opacity, "");
+  old.setViewerActive(true);
+  assert.equal(old._cursor._canvas.style.opacity, "");
+  assert.equal(old._cursor._canvas.style.visibility, "hidden");
+});
+
+test("remote keyboard retains focus on desktop taps and releases on toggle", () => {
+  const document = {activeElement:null};
+  class Element { closest(selector) { return selector === ".vnc-viewer-stage"; } }
+  const events = new Map();
+  const workspace = {current:{
+    addEventListener(name,fn) { events.set(name,fn); },
+    removeEventListener(name,fn) { if(events.get(name)===fn)events.delete(name); },
+  }};
+  const field = {current:{
+    focus() { document.activeElement = this; },
+    blur() { document.activeElement = null; },
+  }};
+  let owner, cleanup;
+  const { useRemoteKeyboard } = loadInputHelper("../remote-desktop/useRemoteKeyboard",
+    {document, Element}, {react:{
+      useState: () => [owner, value => { owner = value; }],
+      useLayoutEffect(fn) { cleanup?.();cleanup=fn(); },
+    }});
+  const render = () => useRemoteKeyboard(workspace, field, "session");
+  render().toggle();
+  const keyboard = render();
+  assert.equal(keyboard.pinned, true);
+  assert.equal(document.activeElement,field.current);
+  let prevented = false;
+  field.current.blur();
+  const target = new Element();
+  events.get("pointerdown")({target, type:"pointerdown"});
+  assert.equal(document.activeElement,field.current);
+  events.get("mousedown")({target, type:"mousedown", preventDefault(){prevented=true;}});
+  assert.equal(prevented,true);
+  keyboard.toggle();
+  assert.equal(render().pinned,false);
+  assert.equal(document.activeElement,null);
+  assert.equal(events.size,0);
+});
+
+test("the shared quick commands produce one Enter per line for VNC and RDP", () => {
+  const {sshCommandInput}=loadInputHelper("../ssh/sshCommands");
+  for (const auto_enter of [false,true]) {
+    const text=sshCommandInput({command:"A\r\nB\n",auto_enter});
+    const sequence=plain(vnc.textStrokes(text)).map(k=>k.keysym);
+    assert.deepEqual(sequence,auto_enter?[65,65293,66,65293]:[65,65293,66]);
+  }
+});

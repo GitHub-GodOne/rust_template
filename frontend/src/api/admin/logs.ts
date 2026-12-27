@@ -41,6 +41,18 @@ export type LogFilters = {
   end_time?: string;
 };
 
+export type RuntimeModule = "ddns" | "rathole";
+export async function fetchRuntimeHistory(
+  source: RuntimeModule,
+  params: LogFilters & { page: number; page_size: number },
+) {
+  const response = await apiClient.get<ApiResponse<PageResponse<LogRecord>>>(
+    `/admin/runtime-history/${source}`,
+    { params },
+  );
+  return unwrap(response.data);
+}
+
 export async function fetchLogs(
   params?: LogFilters & { page?: number; page_size?: number },
 ) {

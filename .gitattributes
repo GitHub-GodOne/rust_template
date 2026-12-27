@@ -1,0 +1,2 @@
+# Embedded patch includes upstream files with both LF and CRLF context.
+build_support/claurst-web.patch -text

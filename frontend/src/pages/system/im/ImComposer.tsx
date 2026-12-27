@@ -3,6 +3,7 @@ import {
   FullscreenExitOutlined,
   FullscreenOutlined,
   PictureOutlined,
+  RobotOutlined,
   SendOutlined,
   SmileOutlined,
 } from "@ant-design/icons";
@@ -18,6 +19,7 @@ import {
   useState,
 } from "react";
 import { t } from "../../../i18n";
+import { FollowUps } from "../claurst/FollowUps";
 
 import { useConversationDraft } from "./imDraft";
 
@@ -27,15 +29,33 @@ const EMOJI =
   );
 
 type Props = {
+  bot?: boolean;
+  botReply?: string;
   viewer: number;
   conversation: number;
   limit?: number;
   onSend: (text: string) => Promise<boolean>;
-  onFiles: (files: File[]) => Promise<void>;
+  allowImages?: boolean;
+  allowFiles?: boolean;
+  onFiles?: (files: File[]) => Promise<void>;
 };
 
-export function ImComposer({ viewer, conversation, limit, onSend, onFiles }: Props) {
-  const {text: draft, write: setDraft, clearSent} = useConversationDraft(viewer, conversation);
+export function ImComposer({
+  bot,
+  botReply,
+  viewer,
+  conversation,
+  limit,
+  onSend,
+  onFiles,
+  allowImages = true,
+  allowFiles = true,
+}: Props) {
+  const {
+    text: draft,
+    write: setDraft,
+    clearSent,
+  } = useConversationDraft(viewer, conversation);
   const [sending, setSending] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
@@ -122,7 +142,7 @@ export function ImComposer({ viewer, conversation, limit, onSend, onFiles }: Pro
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(event.clipboardData.files);
-    if (files.length > 0) {
+    if (onFiles && files.length > 0) {
       event.preventDefault();
       void onFiles(files);
     }
@@ -158,6 +178,26 @@ export function ImComposer({ viewer, conversation, limit, onSend, onFiles }: Pro
   );
   return (
     <footer className="im-composer">
+      {bot && botReply && !draft && !sending && (
+        <FollowUps
+          reply={botReply}
+          onChoose={(value) => {
+            // The bot only sees this explicit mention. Show the short quote for review before sending.
+            const excerpt = Array.from(botReply.trim()).slice(0, 160).join("");
+            const prefix = `@Claurst ${value}`;
+            const context = `「${excerpt}」`;
+            setDraft(
+              value &&
+                (!limit || Array.from(prefix + context).length + 1 <= limit)
+                ? `${prefix} ${context}`
+                : prefix,
+            );
+            requestAnimationFrame(() =>
+              inputRef.current?.focus({ cursor: "end" }),
+            );
+          }}
+        />
+      )}
       <div className="im-tools">
         <Popover
           trigger="click"
@@ -184,22 +224,46 @@ export function ImComposer({ viewer, conversation, limit, onSend, onFiles }: Pro
             />
           </Tooltip>
         </Popover>
-        <Tooltip title={t("发送图片")}>
-          <Button
-            type="text"
-            icon={<PictureOutlined />}
-            aria-label={t("发送图片")}
-            onClick={() => imageInputRef.current?.click()}
-          />
-        </Tooltip>
-        <Tooltip title={t("发送文件")}>
-          <Button
-            type="text"
-            icon={<FolderOpenOutlined />}
-            aria-label={t("发送文件")}
-            onClick={() => fileInputRef.current?.click()}
-          />
-        </Tooltip>
+        {bot && (
+          <Tooltip title="@Claurst">
+            <Button
+              type="text"
+              icon={<RobotOutlined />}
+              aria-label="@Claurst"
+              onClick={() => {
+                if (!/^@claurst(\s|：|:)/i.test(draft))
+                  setDraft(`@Claurst ${draft}`);
+                requestAnimationFrame(() =>
+                  inputRef.current?.focus({ cursor: "end" }),
+                );
+              }}
+            />
+          </Tooltip>
+        )}
+        {onFiles && (
+          <>
+            {allowImages && (
+              <Tooltip title={t("发送图片")}>
+                <Button
+                  type="text"
+                  icon={<PictureOutlined />}
+                  aria-label={t("发送图片")}
+                  onClick={() => imageInputRef.current?.click()}
+                />
+              </Tooltip>
+            )}
+            {allowFiles && (
+              <Tooltip title={t("发送文件")}>
+                <Button
+                  type="text"
+                  icon={<FolderOpenOutlined />}
+                  aria-label={t("发送文件")}
+                  onClick={() => fileInputRef.current?.click()}
+                />
+              </Tooltip>
+            )}
+          </>
+        )}
         {overflowing && (
           <Button
             type="text"
@@ -210,29 +274,37 @@ export function ImComposer({ viewer, conversation, limit, onSend, onFiles }: Pro
             onClick={() => toggleEditor(true)}
           />
         )}
-        <input
-          ref={imageInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          hidden
-          onChange={(event) => {
-            const files = Array.from(event.target.files ?? []);
-            event.target.value = "";
-            void onFiles(files);
-          }}
-        />
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(event) => {
-            const files = Array.from(event.target.files ?? []);
-            event.target.value = "";
-            void onFiles(files);
-          }}
-        />
+        {onFiles && (
+          <>
+            {allowImages && (
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  event.target.value = "";
+                  void onFiles(files);
+                }}
+              />
+            )}
+            {allowFiles && (
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  event.target.value = "";
+                  void onFiles(files);
+                }}
+              />
+            )}
+          </>
+        )}
       </div>
       <Input.TextArea
         ref={inputRef}
@@ -243,9 +315,13 @@ export function ImComposer({ viewer, conversation, limit, onSend, onFiles }: Pro
         aria-describedby={countId}
         aria-invalid={overLimit}
         status={overLimit ? "error" : undefined}
-        placeholder={t(
-          "输入消息，Enter 发送，Shift+Enter 换行；可粘贴或拖入图片和文件",
-        )}
+        placeholder={
+          onFiles && allowImages && allowFiles
+            ? t(
+                "输入消息，Enter 发送，Shift+Enter 换行；可粘贴或拖入图片和文件",
+              )
+            : t("输入消息，Enter 发送，Shift+Enter 换行")
+        }
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={handleKeyDown}
         onPaste={handlePaste}

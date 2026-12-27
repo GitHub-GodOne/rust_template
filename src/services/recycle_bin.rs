@@ -374,7 +374,8 @@ pub struct Deletion<'a> {
     pub resource: &'static str,
     pub record_id: String,
     pub title: String,
-    pub actor: &'a users::Model,
+    actor_id: Option<i32>,
+    actor_name: &'a str,
 }
 
 impl<'a> Deletion<'a> {
@@ -390,7 +391,26 @@ impl<'a> Deletion<'a> {
             resource,
             record_id: record_id.to_string(),
             title: title.into(),
-            actor,
+            actor_id: Some(actor.id),
+            actor_name: if actor.name.trim().is_empty() {
+                &actor.email
+            } else {
+                &actor.name
+            },
+        }
+    }
+    pub(crate) fn guest(
+        resource: &'static str,
+        record_id: impl ToString,
+        title: impl Into<String>,
+        name: &'a str,
+    ) -> Self {
+        Self {
+            resource,
+            record_id: record_id.to_string(),
+            title: title.into(),
+            actor_id: None,
+            actor_name: name,
         }
     }
 }
@@ -411,12 +431,8 @@ async fn insert_entry(
         }),
         payload: Set(serde_json::to_string(payload)
             .map_err(|_| ApiError::internal("failed to encode recycle payload"))?),
-        deleted_by: Set(Some(deletion.actor.id)),
-        deleted_by_name: Set(Some(
-            Some(deletion.actor.name.clone())
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| deletion.actor.email.clone()),
-        )),
+        deleted_by: Set(deletion.actor_id),
+        deleted_by_name: Set(Some(deletion.actor_name.to_owned())),
         ..Default::default()
     }
     .insert(conn)
@@ -524,6 +540,17 @@ pub async fn delete_upload(
         .one(&txn)
         .await?
         .ok_or_else(|| ApiError::not_found("file not found"))?;
+    let deletion = Deletion::new("uploads", id, &upload.original_name, actor);
+    delete_locked_upload(txn, upload, deletion, remote).await
+}
+
+pub(crate) async fn delete_locked_upload(
+    txn: sea_orm::DatabaseTransaction,
+    upload: upload_files::Model,
+    deletion: Deletion<'_>,
+    remote: Option<&UploadLocation>,
+) -> ApiResult<()> {
+    let id = upload.id;
     let previous = recycle_bin::Entity::find()
         .filter(recycle_bin::Column::Resource.eq("uploads"))
         .filter(recycle_bin::Column::RecordId.eq(id.to_string()))
@@ -560,7 +587,7 @@ pub async fn delete_upload(
     }
     let entry = insert_entry(
         &txn,
-        &Deletion::new("uploads", id, &upload.original_name, actor),
+        &deletion,
         &Payload::UploadStatus {
             id,
             status: "active".into(),
@@ -628,10 +655,19 @@ pub async fn delete_files(
     paths: &[PathBuf],
 ) -> ApiResult<()> {
     let txn = db.begin().await.map_err(|error| db_error(&error))?;
-    let entry = insert_entry(&txn, &deletion, &Payload::Files { files: Vec::new() }).await?;
-    let files = trash_files(entry.id, paths)?;
-    update_payload(&txn, entry, &Payload::Files { files }).await?;
+    stage_files(&txn, deletion, paths).await?;
     txn.commit().await.map_err(|error| db_error(&error))?;
+    Ok(())
+}
+
+pub(crate) async fn stage_files(
+    txn: &sea_orm::DatabaseTransaction,
+    deletion: Deletion<'_>,
+    paths: &[PathBuf],
+) -> ApiResult<()> {
+    let entry = insert_entry(txn, &deletion, &Payload::Files { files: Vec::new() }).await?;
+    let files = trash_files(entry.id, paths)?;
+    update_payload(txn, entry, &Payload::Files { files }).await?;
     Ok(())
 }
 

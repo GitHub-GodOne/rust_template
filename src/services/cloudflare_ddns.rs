@@ -137,6 +137,7 @@ pub struct DdnsRecordStatus {
     /// `created`, `updated`, `unchanged` or `failed`.
     pub action: String,
     pub content: Option<String>,
+    pub previous_content: Option<String>,
     pub message: Option<String>,
 }
 
@@ -176,6 +177,13 @@ enum SyncTrigger {
 }
 
 impl SyncTrigger {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Schedule => "定时同步",
+            Self::Manual => "手动同步",
+            Self::Address(_) => "指定地址同步",
+        }
+    }
     const fn code(self) -> &'static str {
         match self {
             Self::Schedule => "schedule",
@@ -589,6 +597,16 @@ pub fn start_updater(db: DatabaseConnection) {
                 }
                 Err(error) => {
                     tracing::warn!(error = error.message(), "failed to load ddns settings");
+                    admin_logs::runtime(
+                        &db,
+                        "ddns",
+                        &sync_trace(),
+                        "settings_failed",
+                        "error",
+                        "定时同步 · 读取配置失败",
+                        None,
+                    )
+                    .await;
                     u64::try_from(DEFAULT_INTERVAL_SECONDS).unwrap_or(300)
                 }
             };
@@ -603,6 +621,27 @@ pub fn start_updater(db: DatabaseConnection) {
 /// source; unless the source is `manual`, the next scheduled check may
 /// replace it again.
 pub async fn sync_now(db: &DatabaseConnection, address: Option<&str>) -> ApiResult<DdnsStatus> {
+    let result = manual_sync(db, address).await;
+    if let Err(error) = &result {
+        admin_logs::runtime(
+            db,
+            "ddns",
+            &sync_trace(),
+            "sync_failed",
+            "error",
+            "手动同步 · 未执行",
+            Some(error.message()),
+        )
+        .await;
+    }
+    result
+}
+
+fn sync_trace() -> String {
+    crate::middleware::access_log::request_id().unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+async fn manual_sync(db: &DatabaseConnection, address: Option<&str>) -> ApiResult<DdnsStatus> {
     let settings = load_settings(db).await?;
     if !settings.enabled {
         return Err(ApiError::bad_request(
@@ -632,6 +671,7 @@ async fn sync_with_settings(
     trigger: SyncTrigger,
 ) -> DdnsStatus {
     let mut memory = sync_lock().lock().await;
+    let trace = sync_trace();
     let checked_at = now_text();
     update_status(|status| {
         apply_settings(status, &settings);
@@ -642,11 +682,11 @@ async fn sync_with_settings(
         address
     } else {
         if let Err(message) = settings.ensure_ready() {
-            return record_failure(db, message).await;
+            return failed_check(db, &trace, trigger, None, message).await;
         }
         match detect_ipv6(db, &settings).await {
             Ok(address) => address,
-            Err(message) => return record_failure(db, message).await,
+            Err(message) => return failed_check(db, &trace, trigger, None, message).await,
         }
     };
     if trigger != SyncTrigger::Address(address) {
@@ -659,12 +699,25 @@ async fn sync_with_settings(
             .verified_at
             .is_some_and(|time| time.elapsed() < VERIFY_INTERVAL);
     if fresh && trigger == SyncTrigger::Schedule {
+        admin_logs::runtime(
+            db,
+            "ddns",
+            &trace,
+            "cached",
+            "info",
+            &format!(
+                "定时检查 · {} · {address} 未变化，沿用上次核验结果",
+                settings.record_names.join(", ")
+            ),
+            None,
+        )
+        .await;
         return snapshot();
     }
 
     let results = match CloudflareClient::new(db, &settings).await {
         Ok(client) => client.sync_records(&settings, address).await,
-        Err(message) => return record_failure(db, message).await,
+        Err(message) => return failed_check(db, &trace, trigger, Some(address), message).await,
     };
     let failures: Vec<String> = results
         .iter()
@@ -677,37 +730,31 @@ async fn sync_with_settings(
             )
         })
         .collect();
-    let changed: Vec<&str> = results
-        .iter()
-        .filter(|record| matches!(record.action.as_str(), "created" | "updated"))
-        .map(|record| record.name.as_str())
-        .collect();
-
-    if !changed.is_empty() {
+    for record in &results {
+        let previous = record.previous_content.as_deref().unwrap_or("—");
+        let label = match record.action.as_str() {
+            "created" => "新增",
+            "updated" => "更新",
+            "unchanged" => "未变化",
+            _ => "同步失败",
+        };
         let message = format!(
-            "IPv6 动态解析已更新 {} → {address}{}",
-            changed.join(", "),
-            if matches!(trigger, SyncTrigger::Address(_)) {
-                "（手动指定）"
-            } else {
-                ""
-            }
+            "{} · {} · {label} · {previous} → {address}",
+            trigger.label(),
+            record.name
         );
-        admin_logs::record(
+        admin_logs::runtime(
             db,
-            admin_logs::LogInput {
-                log_type: "operation",
-                level: "info",
-                module: "ddns",
-                action: "ipv6_record_updated",
-                message: &message,
-                user_id: None,
-                operator: Some("system".to_string()),
-                method: None,
-                path: None,
-                status: None,
-                error_message: None,
+            "ddns",
+            &trace,
+            &record.action,
+            if record.action == "failed" {
+                "error"
+            } else {
+                "info"
             },
+            &message,
+            record.message.as_deref(),
         )
         .await;
     }
@@ -725,37 +772,40 @@ async fn sync_with_settings(
         })
     } else {
         memory.fingerprint = None;
-        update_status(|status| status.records = results);
-        record_failure(db, failures.join("；")).await
+        update_status(|status| {
+            status.records = results;
+            status.last_sync_trigger = Some(trigger.code().into());
+            status.last_error = Some(failures.join("；"));
+        })
     }
 }
 
-/// Stores the error and writes an operation log only when the error changes,
-/// so a persistent misconfiguration does not flood the log every interval.
-async fn record_failure(db: &DatabaseConnection, message: String) -> DdnsStatus {
-    let previous = snapshot().last_error;
-    let status = update_status(|status| status.last_error = Some(message.clone()));
-    if previous.as_deref() != Some(message.as_str()) {
-        tracing::warn!(error = %message, "ddns sync failed");
-        admin_logs::record(
-            db,
-            admin_logs::LogInput {
-                log_type: "operation",
-                level: "error",
-                module: "ddns",
-                action: "ipv6_sync_failed",
-                message: "IPv6 动态解析同步失败",
-                user_id: None,
-                operator: Some("system".to_string()),
-                method: None,
-                path: None,
-                status: None,
-                error_message: Some(message),
-            },
-        )
-        .await;
-    }
-    status
+async fn failed_check(
+    db: &DatabaseConnection,
+    trace: &str,
+    trigger: SyncTrigger,
+    address: Option<Ipv6Addr>,
+    message: String,
+) -> DdnsStatus {
+    admin_logs::runtime(
+        db,
+        "ddns",
+        trace,
+        "sync_failed",
+        "error",
+        &format!(
+            "{} · 同步失败 · {}",
+            trigger.label(),
+            address.map_or_else(|| "未取得 IPv6".to_owned(), |ip| ip.to_string())
+        ),
+        Some(&message),
+    )
+    .await;
+    update_status(|status| {
+        status.last_error = Some(message);
+        status.records.clear();
+        status.last_sync_trigger = Some(trigger.code().into());
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -818,11 +868,11 @@ async fn lookup_ipv6(db: &DatabaseConnection, url: &str) -> Result<Ipv6Addr, Str
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| format!("通过 {url} 查询 IPv6 失败：{error}"))?
+        .map_err(|error| format!("查询公网 IPv6 失败：{}", error.without_url()))?
         .text()
         .await
-        .map_err(|error| format!("读取 {url} 响应失败：{error}"))?;
-    parse_public_ipv6(&body).ok_or_else(|| format!("{url} 返回的不是公网 IPv6 地址"))
+        .map_err(|error| format!("读取 IPv6 响应失败：{}", error.without_url()))?;
+    parse_public_ipv6(&body).ok_or_else(|| "查询结果不是公网 IPv6 地址".to_owned())
 }
 
 /// Parses a plain-text lookup response into a public IPv6 address.
@@ -1253,22 +1303,26 @@ impl CloudflareClient {
         let mut zones: HashMap<String, String> = HashMap::new();
         let mut results = Vec::with_capacity(settings.record_names.len());
         for name in &settings.record_names {
+            let mut previous_content = None;
             let outcome = async {
                 let zone_id = match &settings.zone_id {
                     Some(zone_id) => zone_id.clone(),
                     None => self.resolve_zone(name, &mut zones).await?,
                 };
-                self.upsert_record(&zone_id, name, address, settings).await
+                self.upsert_record(&zone_id, name, address, settings, &mut previous_content)
+                    .await
             }
             .await;
             results.push(match outcome {
                 Ok(action) => DdnsRecordStatus {
+                    previous_content,
                     name: name.clone(),
                     action: action.to_string(),
                     content: Some(address.to_string()),
                     message: None,
                 },
                 Err(message) => DdnsRecordStatus {
+                    previous_content,
                     name: name.clone(),
                     action: "failed".to_string(),
                     content: None,
@@ -1311,6 +1365,7 @@ impl CloudflareClient {
         name: &str,
         address: Ipv6Addr,
         settings: &DdnsSettings,
+        previous_content: &mut Option<String>,
     ) -> Result<&'static str, String> {
         let records_url = format!("{}/zones/{zone_id}/dns_records", self.api_base);
         let existing: Vec<CloudflareRecord> = self
@@ -1334,6 +1389,11 @@ impl CloudflareClient {
                 .await?;
             return Ok("created");
         };
+        *previous_content = record
+            .content
+            .parse::<Ipv6Addr>()
+            .ok()
+            .map(|ip| ip.to_string());
         let same_address = record.content.parse::<Ipv6Addr>().ok() == Some(address);
         if same_address && record.ttl == settings.ttl && record.proxied == settings.proxied {
             return Ok("unchanged");
@@ -1356,7 +1416,7 @@ impl CloudflareClient {
             .headers(self.auth_headers.clone())
             .send()
             .await
-            .map_err(|error| format!("请求 Cloudflare 失败：{error}"))?;
+            .map_err(|error| format!("请求 Cloudflare 失败：{}", error.without_url()))?;
         let status = response.status();
         let envelope: CloudflareEnvelope<T> = response.json().await.map_err(|error| {
             format!("Cloudflare 返回了无法解析的响应（HTTP {status}）：{error}")

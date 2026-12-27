@@ -385,7 +385,7 @@ pub async fn create_task(
         ));
     }
     let extension = file_extension(&params.original_name);
-    ensure_allowed_extension(&ctx, extension.as_deref()).await?;
+    ensure_allowed_extension(&ctx.db, extension.as_deref()).await?;
     let prefix = if let Some(prefix) = params.prefix.as_deref() {
         storage::normalize_prefix(Some(prefix))?
     } else {
@@ -397,11 +397,7 @@ pub async fn create_task(
     let filename = if profile.provider == "s3_compatible" {
         remote_filename(&params.original_name)?.to_owned()
     } else {
-        format!(
-            "{}-{}",
-            Uuid::new_v4(),
-            sanitize_filename(&params.original_name)
-        )
+        validate_local_filename(&params.original_name)?.to_owned()
     };
     let object_key = join_object_key(prefix.as_deref(), &filename);
     let task = upload_tasks::ActiveModel {
@@ -1046,73 +1042,9 @@ pub async fn rename(
         return Err(ApiError::bad_request("file name is required"));
     }
     let extension = file_extension(original_name);
-    ensure_allowed_extension(&ctx, extension.as_deref()).await?;
+    ensure_allowed_extension(&ctx.db, extension.as_deref()).await?;
     let (txn, file, profile, bucket) = lock_stored_file(&ctx, &user, id).await?;
-    let filename = if profile.provider == "local" {
-        validate_local_filename(original_name)?.to_owned()
-    } else {
-        remote_filename(original_name)?.to_owned()
-    };
-    let target_key = join_object_key(file.prefix.as_deref(), &filename);
-    if target_key != file.object_key {
-        if upload_files::Entity::find()
-            .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
-            .filter(upload_files::Column::ObjectKey.eq(&target_key))
-            .filter(upload_files::Column::Status.eq("active"))
-            .filter(upload_files::Column::Id.ne(file.id))
-            .one(&txn)
-            .await?
-            .is_some()
-        {
-            return Err(ApiError::bad_request("target object already imported"));
-        }
-        let previous_key = file.object_key.clone();
-        let stored = storage::rename_object(&profile, &bucket, &previous_key, &target_key).await?;
-        let mut active = file.into_active_model();
-        active.object_key = Set(stored.object_key);
-        active.url = Set(stored.url);
-        active.bucket = Set(Some(stored.bucket));
-        active.prefix = Set(stored.prefix);
-        active.etag = Set(stored.etag);
-        active.original_name = Set(original_name.to_string());
-        active.filename = Set(filename);
-        active.extension = Set(extension);
-        let updated = async {
-            let file = active.update(&txn).await?;
-            txn.commit().await?;
-            Ok::<_, sea_orm::DbErr>(file)
-        }
-        .await;
-        let file = match updated {
-            Ok(file) => file,
-            Err(err) => {
-                if let Err(rollback) =
-                    storage::rename_object(&profile, &bucket, &target_key, &previous_key).await
-                {
-                    tracing::error!(id, ?rollback, "failed to undo storage rename");
-                }
-                return Err(err.into());
-            }
-        };
-        let file = ensure_access_url(&ctx.db, file).await?;
-        record_upload_log(
-            &ctx,
-            &user,
-            "rename",
-            format!("重命名素材：{}", file.original_name),
-            Some(200),
-            None,
-        )
-        .await;
-        return Ok(responses::ok(UploadRecord::from(file)));
-    }
-    let mut active = file.into_active_model();
-    active.original_name = Set(original_name.to_string());
-    active.filename = Set(filename);
-    active.extension = Set(extension);
-    let file = active.update(&txn).await?;
-    txn.commit().await?;
-    let file = ensure_access_url(&ctx.db, file).await?;
+    let file = rename_stored(&ctx, (txn, file, profile, bucket), original_name).await?;
     record_upload_log(
         &ctx,
         &user,
@@ -1431,14 +1363,22 @@ pub async fn public_file(
     Path(id): Path<i32>,
 ) -> ApiResult<Response> {
     let file = find_file(&ctx, id).await?;
+    serve_public(&ctx, &headers, file).await
+}
+
+pub(super) async fn serve_public(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    file: upload_files::Model,
+) -> ApiResult<Response> {
     if file.status != "active" || file.visibility != "public" {
         return Err(ApiError::forbidden("file is not publicly available"));
     }
-    let (profile, bucket) = public_file_storage_location(&ctx, &file).await?;
+    let (profile, bucket) = public_file_storage_location(ctx, &file).await?;
     file_content_response(
         &profile,
         &bucket,
-        &headers,
+        headers,
         &file,
         FileDisposition::Inline,
         FileResponseScope::Public,
@@ -1491,49 +1431,7 @@ pub async fn update_content(
 ) -> ApiResult<Response> {
     let actor = authorize(&ctx, &auth, "system:upload:update").await?;
     let (txn, file, profile, bucket) = lock_stored_file(&ctx, &actor, id).await?;
-    ensure_editable_upload(&file)?;
-
-    // Read the current object first so a mislabeled binary file cannot be overwritten as text.
-    read_editable_upload_text(&profile, &bucket, &file).await?;
-    validate_editable_upload_content(&params.content)?;
-
-    let bytes = params.content.into_bytes();
-    let size_bytes = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let sha256 = hex::encode(hasher.finalize());
-    let (object_prefix, object_name) = split_object_key(&file.object_key)?;
-    let stored = storage::put_object(
-        &profile,
-        &bucket,
-        object_prefix.as_deref(),
-        &object_name,
-        bytes,
-    )
-    .await?;
-    if stored.object_key != file.object_key {
-        return Err(ApiError::internal(
-            "updated object key changed unexpectedly",
-        ));
-    }
-
-    let current_url = file.url.clone();
-    let mut active = file.into_active_model();
-    active.bucket = Set(Some(stored.bucket));
-    active.prefix = Set(stored.prefix);
-    active.etag = Set(stored.etag);
-    active.object_key = Set(stored.object_key);
-    active.url = Set(if stored.url.is_empty() {
-        current_url
-    } else {
-        stored.url
-    });
-    active.size_bytes = Set(size_bytes);
-    active.sha256 = Set(sha256);
-    active.updated_at = Set(Utc::now().into());
-    let file = active.update(&txn).await?;
-    txn.commit().await?;
-    let file = ensure_access_url(&ctx.db, file).await?;
+    let file = edit_stored(&ctx, (txn, file, profile, bucket), params.content).await?;
     record_upload_log(
         &ctx,
         &actor,
@@ -1565,6 +1463,23 @@ impl FileDisposition {
             Self::Inline => "inline",
         }
     }
+}
+
+pub(super) async fn shared_download(
+    profile: &storage_profiles_entity::Model,
+    bucket: &storage_buckets::Model,
+    headers: &HeaderMap,
+    file: &upload_files::Model,
+) -> ApiResult<Response> {
+    file_content_response(
+        profile,
+        bucket,
+        headers,
+        file,
+        FileDisposition::Attachment,
+        FileResponseScope::Private,
+    )
+    .await
 }
 
 async fn file_content_response(
@@ -1610,6 +1525,12 @@ async fn file_content_response(
         );
     }
 
+    if matches!(scope, FileResponseScope::Public) {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        );
+    }
     file_stream::streaming_response(content, headers, requested_range.is_some())
 }
 
@@ -1690,7 +1611,7 @@ fn detect_text_charset(sample: &[u8], total_size: usize) -> &'static str {
     }
 }
 
-fn ensure_editable_upload(file: &upload_files::Model) -> ApiResult<()> {
+pub(super) fn ensure_editable_upload(file: &upload_files::Model) -> ApiResult<()> {
     if file.status != "active" {
         return Err(ApiError::bad_request("file is not active"));
     }
@@ -1723,7 +1644,7 @@ fn is_editable_upload_text(mime_type: Option<&str>, extension: Option<&str>, nam
         || EDITABLE_UPLOAD_FILENAMES.contains(&name.as_str())
 }
 
-async fn read_editable_upload_text(
+pub(super) async fn read_editable_upload_text(
     profile: &storage_profiles_entity::Model,
     bucket: &storage_buckets::Model,
     file: &upload_files::Model,
@@ -1990,6 +1911,17 @@ fn is_internal_upload_url(value: &str, id: i32) -> bool {
     path == public_upload_path(id) || path == download_upload_path(id)
 }
 
+pub(super) fn named_public_url(file: &upload_files::Model) -> Option<String> {
+    if file.status != "active" || file.visibility != "public" {
+        return None;
+    }
+    Some(super::public_spaces::link_path(
+        "library",
+        &file.storage_bucket_id?.to_string(),
+        &file.object_key,
+    ))
+}
+
 fn public_upload_url(file: &upload_files::Model) -> Option<String> {
     if file.status != "active" || file.visibility != "public" {
         return None;
@@ -2002,16 +1934,135 @@ fn public_upload_url(file: &upload_files::Model) -> Option<String> {
     }
 }
 
-async fn lock_stored_file(
-    ctx: &AppContext,
-    actor: &crate::models::users::Model,
-    id: i32,
-) -> ApiResult<(
+pub(super) type LockedFile = (
     sea_orm::DatabaseTransaction,
     upload_files::Model,
     storage_profiles_entity::Model,
     storage_buckets::Model,
-)> {
+);
+
+pub(super) async fn rename_stored(
+    ctx: &AppContext,
+    (txn, file, profile, bucket): LockedFile,
+    original_name: &str,
+) -> ApiResult<upload_files::Model> {
+    let id = file.id;
+    let extension = file_extension(original_name);
+    let filename = if profile.provider == "local" {
+        validate_local_filename(original_name)?.to_owned()
+    } else {
+        remote_filename(original_name)?.to_owned()
+    };
+    let target_key = join_object_key(file.prefix.as_deref(), &filename);
+    if target_key != file.object_key {
+        if upload_files::Entity::find()
+            .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
+            .filter(upload_files::Column::ObjectKey.eq(&target_key))
+            .filter(upload_files::Column::Status.eq("active"))
+            .filter(upload_files::Column::Id.ne(file.id))
+            .one(&txn)
+            .await?
+            .is_some()
+        {
+            return Err(ApiError::bad_request("target object already imported"));
+        }
+        let previous_key = file.object_key.clone();
+        let stored = storage::rename_object(&profile, &bucket, &previous_key, &target_key).await?;
+        let mut active = file.into_active_model();
+        active.object_key = Set(stored.object_key);
+        active.url = Set(stored.url);
+        active.bucket = Set(Some(stored.bucket));
+        active.prefix = Set(stored.prefix);
+        active.etag = Set(stored.etag);
+        active.original_name = Set(original_name.to_string());
+        active.filename = Set(filename);
+        active.extension = Set(extension);
+        let updated = async {
+            let file = active.update(&txn).await?;
+            txn.commit().await?;
+            Ok::<_, sea_orm::DbErr>(file)
+        }
+        .await;
+        let file = match updated {
+            Ok(file) => file,
+            Err(err) => {
+                if let Err(rollback) =
+                    storage::rename_object(&profile, &bucket, &target_key, &previous_key).await
+                {
+                    tracing::error!(id, ?rollback, "failed to undo storage rename");
+                }
+                return Err(err.into());
+            }
+        };
+        let file = ensure_access_url(&ctx.db, file).await?;
+        return Ok(file);
+    }
+    let mut active = file.into_active_model();
+    active.original_name = Set(original_name.to_string());
+    active.filename = Set(filename);
+    active.extension = Set(extension);
+    let file = active.update(&txn).await?;
+    txn.commit().await?;
+    let file = ensure_access_url(&ctx.db, file).await?;
+    Ok(file)
+}
+
+pub(super) async fn edit_stored(
+    ctx: &AppContext,
+    (txn, file, profile, bucket): LockedFile,
+    content: String,
+) -> ApiResult<upload_files::Model> {
+    ensure_editable_upload(&file)?;
+
+    // Read the current object first so a mislabeled binary file cannot be overwritten as text.
+    read_editable_upload_text(&profile, &bucket, &file).await?;
+    validate_editable_upload_content(&content)?;
+
+    let bytes = content.into_bytes();
+    let size_bytes = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let sha256 = hex::encode(hasher.finalize());
+    let (object_prefix, object_name) = split_object_key(&file.object_key)?;
+    let stored = storage::put_object(
+        &profile,
+        &bucket,
+        object_prefix.as_deref(),
+        &object_name,
+        bytes,
+    )
+    .await?;
+    if stored.object_key != file.object_key {
+        return Err(ApiError::internal(
+            "updated object key changed unexpectedly",
+        ));
+    }
+
+    let current_url = file.url.clone();
+    let mut active = file.into_active_model();
+    active.bucket = Set(Some(stored.bucket));
+    active.prefix = Set(stored.prefix);
+    active.etag = Set(stored.etag);
+    active.object_key = Set(stored.object_key);
+    active.url = Set(if stored.url.is_empty() {
+        current_url
+    } else {
+        stored.url
+    });
+    active.size_bytes = Set(size_bytes);
+    active.sha256 = Set(sha256);
+    active.updated_at = Set(Utc::now().into());
+    let file = active.update(&txn).await?;
+    txn.commit().await?;
+    let file = ensure_access_url(&ctx.db, file).await?;
+    Ok(file)
+}
+
+async fn lock_stored_file(
+    ctx: &AppContext,
+    actor: &crate::models::users::Model,
+    id: i32,
+) -> ApiResult<LockedFile> {
     let snapshot = find_visible_file(ctx, actor, id).await?;
     let (profile, bucket) = file_storage_location(ctx, actor, &snapshot).await?;
     let txn = ctx.db.begin().await?;
@@ -2113,7 +2164,7 @@ async fn import_external_object(
                 .to_string()
         });
     let extension = file_extension(&original_name);
-    ensure_allowed_extension(ctx, extension.as_deref()).await?;
+    ensure_allowed_extension(&ctx.db, extension.as_deref()).await?;
     let filename = input
         .object_key
         .rsplit('/')
@@ -2405,16 +2456,11 @@ async fn store_upload(
     payload: UploadPayload,
     naming: UploadNaming,
 ) -> ApiResult<StoredUpload> {
-    let UploadPayload {
-        storage_profile_id,
-        storage_bucket_id,
-        prefix,
-        category,
-        tags,
-        visibility,
-        file,
-    } = payload;
-    let uploaded = file.ok_or_else(|| ApiError::bad_request("file field is required"))?;
+    let mut payload = payload;
+    let uploaded = payload
+        .file
+        .as_ref()
+        .ok_or_else(|| ApiError::bad_request("file field is required"))?;
     let size_bytes = i64::try_from(uploaded.bytes.len()).unwrap_or(i64::MAX);
     let max_bytes = upload_limit_bytes(ctx).await?;
     if size_bytes > max_bytes {
@@ -2423,16 +2469,70 @@ async fn store_upload(
         ));
     }
     let extension = file_extension(&uploaded.original_name);
-    ensure_allowed_extension(ctx, extension.as_deref()).await?;
-    let prefix = prefix.or_else(|| Some(Utc::now().format("%Y/%m").to_string()));
-    let (profile, bucket) = storage_profiles::resolve_bucket(ctx, user, storage_bucket_id).await?;
-    if storage_profile_id.is_some_and(|id| id != profile.id) {
+    ensure_allowed_extension(&ctx.db, extension.as_deref()).await?;
+    payload
+        .prefix
+        .get_or_insert_with(|| Utc::now().format("%Y/%m").to_string());
+    let (profile, bucket) =
+        storage_profiles::resolve_bucket(ctx, user, payload.storage_bucket_id).await?;
+    if payload
+        .storage_profile_id
+        .is_some_and(|id| id != profile.id)
+    {
         return Err(ApiError::bad_request(
             "storage profile does not match bucket",
         ));
     }
-    let exact_name = naming == UploadNaming::Exact
-        || (naming == UploadNaming::Library && profile.provider == "s3_compatible");
+    save_object(&ctx.db, Some(user.id), profile, bucket, payload, naming).await
+}
+
+pub(super) async fn store_shared(
+    db: &impl sea_orm::ConnectionTrait,
+    profile: storage_profiles_entity::Model,
+    bucket: storage_buckets::Model,
+    name: String,
+    bytes: Vec<u8>,
+    publish: bool,
+) -> ApiResult<i32> {
+    let mime_type = super::file_manager::mime_type(&name).map(str::to_owned);
+    let file = UploadedPart {
+        original_name: name,
+        mime_type,
+        bytes,
+    };
+    let payload = UploadPayload {
+        file: Some(file),
+        visibility: publish.then(|| "public".to_owned()),
+        ..Default::default()
+    };
+    Ok(
+        save_object(db, None, profile, bucket, payload, UploadNaming::Exact)
+            .await?
+            .file
+            .id,
+    )
+}
+
+async fn save_object(
+    db: &impl sea_orm::ConnectionTrait,
+    uploader_id: Option<i32>,
+    profile: storage_profiles_entity::Model,
+    bucket: storage_buckets::Model,
+    payload: UploadPayload,
+    naming: UploadNaming,
+) -> ApiResult<StoredUpload> {
+    let UploadPayload {
+        prefix,
+        category,
+        tags,
+        visibility,
+        file,
+        ..
+    } = payload;
+    let uploaded = file.ok_or_else(|| ApiError::bad_request("file field is required"))?;
+    let size_bytes = i64::try_from(uploaded.bytes.len()).unwrap_or(i64::MAX);
+    let extension = file_extension(&uploaded.original_name);
+    let exact_name = matches!(naming, UploadNaming::Exact | UploadNaming::Library);
     let filename = if exact_name && profile.provider == "s3_compatible" {
         remote_filename(&uploaded.original_name)?.to_owned()
     } else if exact_name {
@@ -2454,7 +2554,7 @@ async fn store_upload(
             .filter(upload_files::Column::StorageBucketId.eq(bucket.id))
             .filter(upload_files::Column::Status.eq("active"))
             .filter(upload_files::Column::ObjectKey.eq(&key))
-            .one(&ctx.db)
+            .one(db)
             .await?
             .is_some()
         {
@@ -2502,10 +2602,10 @@ async fn store_upload(
         tags: Set(tags),
         visibility: Set(visibility.unwrap_or_else(|| "private".to_string())),
         status: Set("active".to_string()),
-        uploader_id: Set(Some(user.id)),
+        uploader_id: Set(uploader_id),
         ..Default::default()
     }
-    .insert(&ctx.db)
+    .insert(db)
     .await;
     let file = match file {
         Ok(file) => file,
@@ -2516,7 +2616,7 @@ async fn store_upload(
             return Err(error.into());
         }
     };
-    let file = ensure_access_url(&ctx.db, file).await?;
+    let file = ensure_access_url(db, file).await?;
     Ok(StoredUpload {
         file,
         profile,
@@ -2597,7 +2697,7 @@ async fn upload_limit_bytes(ctx: &AppContext) -> ApiResult<i64> {
     Ok(system_settings::upload_limit_bytes(&ctx.db).await?)
 }
 
-async fn read_upload_field(mut field: Field<'_>, max_bytes: i64) -> ApiResult<Vec<u8>> {
+pub(super) async fn read_upload_field(mut field: Field<'_>, max_bytes: i64) -> ApiResult<Vec<u8>> {
     let limit_message = system_settings::upload_limit_error_message(max_bytes);
     let max_bytes = usize::try_from(max_bytes).unwrap_or(usize::MAX);
     let mut bytes = Vec::new();
@@ -2614,12 +2714,15 @@ async fn read_upload_field(mut field: Field<'_>, max_bytes: i64) -> ApiResult<Ve
     Ok(bytes)
 }
 
-async fn ensure_allowed_extension(ctx: &AppContext, extension: Option<&str>) -> ApiResult<()> {
+pub(super) async fn ensure_allowed_extension(
+    db: &impl sea_orm::ConnectionTrait,
+    extension: Option<&str>,
+) -> ApiResult<()> {
     let Some(extension) = extension else {
         return Err(ApiError::bad_request("uploaded file extension is required"));
     };
     let allowed = system_settings::string_value(
-        &ctx.db,
+        db,
         "upload.allowed_extensions",
         "jpg,jpeg,png,gif,webp,svg,bmp,pdf,txt,csv,xls,xlsx,doc,docx,ppt,pptx,zip,rar,7z,tar,gz,mp4,m4v,webm,ogg,mov,avi,mkv,mp3,wav,m4a,aac,flac",
     )
@@ -2706,7 +2809,7 @@ fn validate_status(status: Option<&str>) -> ApiResult<()> {
     }
 }
 
-fn file_extension(file_name: &str) -> Option<String> {
+pub(super) fn file_extension(file_name: &str) -> Option<String> {
     file_name
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase())
@@ -2744,7 +2847,7 @@ fn remote_filename(name: &str) -> ApiResult<&str> {
     Ok(name)
 }
 
-fn validate_local_filename(name: &str) -> ApiResult<&str> {
+pub(super) fn validate_local_filename(name: &str) -> ApiResult<&str> {
     let device = name
         .split('.')
         .next()
@@ -2868,7 +2971,7 @@ impl From<upload_tasks::Model> for UploadTaskRecord {
 
 impl From<upload_files::Model> for UploadRecord {
     fn from(file: upload_files::Model) -> Self {
-        let public_url = public_upload_url(&file);
+        let public_url = named_public_url(&file).or_else(|| public_upload_url(&file));
         let download_url = download_upload_path(file.id);
         let url = public_url.clone().unwrap_or_else(|| download_url.clone());
         Self {

@@ -345,6 +345,13 @@ impl Desktop {
                 ));
                 if grip.on_hover_text(label).clicked() {
                     self.information_collapsed = !self.information_collapsed;
+                    if let Some(account) = &self.identity {
+                        super::sidebar::save(
+                            &self.connection.address,
+                            account,
+                            self.information_collapsed,
+                        );
+                    }
                     ctx.request_repaint();
                 }
             });

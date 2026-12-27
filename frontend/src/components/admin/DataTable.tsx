@@ -1,12 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import type { FilterValue, SorterResult } from "antd/es/table/interface";
+import { copyText } from "../../utils/copyText";
 import { reportError } from "../../utils/diagnostics";
+import { ResizableHeader, WidthEditor, useColumnWidths } from "./ColumnResize";
 import type { TablePageSource } from "./tablePages";
 import { selectTableRows } from "./tableResults";
+import { widthPreference } from "./tableWidths";
 import { useTableDownload } from "./useTableDownload";
 import "./DataTable.css";
 import {
   CheckOutlined,
+  CopyOutlined,
   FileExcelOutlined,
   MoreOutlined,
   SettingOutlined,
@@ -20,7 +24,6 @@ import {
   type ReactElement,
   type ReactNode,
   isValidElement,
-  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -189,6 +192,7 @@ export function DataTable<T extends object>({
   pagination,
   scroll,
   exportPermission,
+  layoutId,
   onExport,
   onExportAll,
   exportSelection,
@@ -197,6 +201,7 @@ export function DataTable<T extends object>({
   size = "small",
   ...tableProps
 }: TableProps<T> & {
+  layoutId?: string;
   pageSource?: TablePageSource<T>;
   allRecords?: readonly T[];
   exportSelection?: (
@@ -213,24 +218,27 @@ export function DataTable<T extends object>({
   const [mobileActions, setMobileActions] = useState<ReactNode>(null);
   const exportAbort = useRef<AbortController>();
   useEffect(() => () => exportAbort.current?.abort(), []);
-  const menu = useActionMenu<null>();
+  const menu = useActionMenu<string>();
   const [choosingColumns, setChoosingColumns] = useState(false);
-  const openMenu = (x: number, y: number, columns = false) => {
+  const openMenu = (x: number, y: number, columns = false, text = "") => {
     setChoosingColumns(columns);
-    menu.open({ key: null, x, y });
+    menu.open({ key: text, x, y });
   };
   const allowed = useAuthStore((state) =>
     state.hasPermission(exportPermission),
   );
   const [exporting, setExporting] = useState(false);
   const [hidden, setHidden] = useState<string[]>([]);
-  const [widths, setWidths] = useState<Record<string, number>>({});
-  const [roomy, setRoomy] = useState(false);
-  const resize = useCallback(
-    (key: string, width: number) =>
-      setWidths((old) => ({ ...old, [key]: width })),
-    [],
+  const tableId = layoutId ?? String(pageSource?.key?.[0] ?? "");
+  // A mounted table can remain open in an inactive workspace tab.
+  const route = useRef(window.location.pathname).current;
+  const preference = widthPreference(
+    route,
+    tableId,
+    columns?.map(columnKey) ?? [],
   );
+  const { widths, save } = useColumnWidths(preference, !!columns?.length);
+  const [roomy, setRoomy] = useState(false);
   const download = useTableDownload<T>();
   const [filters, setFilters] = useState<Record<string, FilterValue | null>>(
     {},
@@ -260,11 +268,16 @@ export function DataTable<T extends object>({
   const configured = useMemo(
     () =>
       responsiveColumns(
-        columns && configureColumns(columns, hidden, widths, resize, local),
+        columns && configureColumns(columns, hidden, widths, local),
         isMobile,
         setMobileActions,
       ),
-    [columns, hidden, widths, resize, local, isMobile],
+    [columns, hidden, widths, local, isMobile],
+  );
+  const sized = !!Object.keys(widths).length;
+  const fullWidth = configured?.reduce(
+    (total, col) => total + (typeof col.width === "number" ? col.width : 140),
+    tableProps.rowSelection ? 48 : 0,
   );
   const busy = Boolean(
     typeof tableProps.loading === "object"
@@ -359,7 +372,18 @@ export function DataTable<T extends object>({
               : [...old, key],
           ),
       }));
+    const selection = menu.anchor?.key;
     return [
+      ...(selection
+        ? [
+            {
+              key: "copy-selection",
+              label: t("复制"),
+              icon: <CopyOutlined />,
+              onClick: () => void copyText(selection),
+            },
+          ]
+        : []),
       ...(allowed
         ? [
             {
@@ -423,7 +447,7 @@ export function DataTable<T extends object>({
         label: t("重置表格布局"),
         disabled: !roomy && !hidden.length && !Object.keys(widths).length,
         onClick: () => {
-          setWidths({});
+          save(null);
           setHidden([]);
           setRoomy(false);
         },
@@ -473,7 +497,20 @@ export function DataTable<T extends object>({
           )
             return;
           event.preventDefault();
-          openMenu(event.clientX, event.clientY);
+          // Opening the dropdown changes focus, so capture the text now.
+          const selection = window.getSelection();
+          const cell = (event.target as Element).closest("td,th");
+          const text =
+            selection &&
+            !selection.isCollapsed &&
+            selection.anchorNode &&
+            selection.focusNode &&
+            event.currentTarget.contains(selection.anchorNode) &&
+            event.currentTarget.contains(selection.focusNode) &&
+            (!cell || selection.containsNode(cell, true))
+              ? selection.toString()
+              : "";
+          openMenu(event.clientX, event.clientY, false, text);
         }}
       >
         <div className="table-view-actions">
@@ -510,34 +547,48 @@ export function DataTable<T extends object>({
             items(),
             (key) => key === "columns" || key.startsWith("column-"),
           )}
-        <Table<T>
-          className={["professional-data-table", className]
-            .filter(Boolean)
-            .join(" ")}
-          size={roomy ? "large" : size}
-          rowKey="id"
-          pagination={resolvedPagination}
-          scroll={{ x: "max-content", ...scroll }}
-          columns={configured}
-          {...tableProps}
-          dataSource={
-            expanded ? (resultQuery.data ?? []) : tableProps.dataSource
-          }
-          onChange={(next, filters, sorter, extra) => {
-            setLocalPage(next.current ?? 1);
-            setLocalSize(next.pageSize);
-            setFilters(filters);
-            setSort(sorter);
-            tableProps.onChange?.(next, filters, sorter, extra);
-          }}
-          loading={{
-            ...(typeof tableProps.loading === "object"
-              ? tableProps.loading
-              : {}),
-            spinning: busy || (expanded && resultQuery.isFetching),
-            delay: 150,
-          }}
-        />
+        <WidthEditor.Provider value={save}>
+          <Table<T>
+            className={["professional-data-table", className]
+              .filter(Boolean)
+              .join(" ")}
+            size={roomy ? "large" : size}
+            rowKey="id"
+            pagination={resolvedPagination}
+            scroll={{
+              x: "max-content",
+              ...scroll,
+              ...(sized ? { x: fullWidth } : {}),
+            }}
+            columns={configured}
+            {...tableProps}
+            components={{
+              ...tableProps.components,
+              header: {
+                cell: ResizableHeader,
+                ...tableProps.components?.header,
+              },
+            }}
+            tableLayout={sized ? "fixed" : tableProps.tableLayout}
+            dataSource={
+              expanded ? (resultQuery.data ?? []) : tableProps.dataSource
+            }
+            onChange={(next, filters, sorter, extra) => {
+              setLocalPage(next.current ?? 1);
+              setLocalSize(next.pageSize);
+              setFilters(filters);
+              setSort(sorter);
+              tableProps.onChange?.(next, filters, sorter, extra);
+            }}
+            loading={{
+              ...(typeof tableProps.loading === "object"
+                ? tableProps.loading
+                : {}),
+              spinning: busy || (expanded && resultQuery.isFetching),
+              delay: 150,
+            }}
+          />
+        </WidthEditor.Provider>
       </div>
       {download.staging}
       <Drawer

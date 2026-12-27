@@ -35,7 +35,8 @@ import type { MenuProps } from "antd";
 import type { DataNode } from "antd/es/tree";
 import {
   type Key,
-  type KeyboardEvent as ReactKeyboardEvent,
+  Suspense,
+  lazy,
   useEffect,
   useMemo,
   useRef,
@@ -58,7 +59,12 @@ import {
   uploadManagedFile,
 } from "../../../api/admin/files";
 import { Form } from "../../../components/Form";
+import {
+  DirectLink,
+  copyDirectLink,
+} from "../../../components/admin/DirectLink";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { BatchPublish } from "../../../components/admin/finder/BatchPublish";
 import { FinderItems } from "../../../components/admin/finder/FinderItems";
 import {
   FinderProgress,
@@ -80,8 +86,14 @@ import {
 import { useFinderUpload } from "../../../components/admin/finder/useFinderUpload";
 import { t } from "../../../i18n";
 import { useAuthStore } from "../../../stores/auth";
+import { copyText } from "../../../utils/copyText";
 import { reportError } from "../../../utils/diagnostics";
 import { decodeTextBlob } from "../../../utils/textEncoding";
+import {
+  lastStorage,
+  rememberStorage,
+  useStorageScope,
+} from "../storage/lastStorage";
 import { fileKind, formatBytes } from "../uploads/uploadTaskManager";
 
 type FolderFormValues = {
@@ -113,6 +125,31 @@ const EDITABLE_TEXT_EXTENSIONS = new Set([
   "cjs",
   "conf",
   "config",
+  "dart",
+  "ex",
+  "exs",
+  "fs",
+  "fsx",
+  "graphql",
+  "groovy",
+  "ps1",
+  "psm1",
+  "r",
+  "scala",
+  "swift",
+  "tex",
+  "zig",
+  "pl",
+  "diff",
+  "clj",
+  "bat",
+  "gradle",
+  "properties",
+  "jsx",
+  "conf",
+  "jsonc",
+  "ndjson",
+  "mdx",
   "cpp",
   "cs",
   "css",
@@ -237,7 +274,10 @@ function isTextFile(record: ManagedFileRecord) {
   const extension = record.extension?.toLowerCase() ?? "";
   return (
     mimeType.startsWith("text/") ||
-    ["json", "md", "markdown", "yaml", "yml", "csv", "log"].includes(extension)
+    ["json", "md", "markdown", "yaml", "yml", "csv", "log"].includes(
+      extension,
+    ) ||
+    isEditableTextFile(record)
   );
 }
 
@@ -255,9 +295,23 @@ function isEditableTextFile(record: ManagedFileRecord) {
   );
 }
 
-export function FilesPage() {
-  const [rootKey, setRootKey] = useState<string>();
-  const [currentPath, setCurrentPath] = useState("");
+const FileEditor = lazy(() => import("./FileEditor"));
+export function FilesPage({
+  workspaceRoot,
+  initialFile,
+  onDirtyChange,
+}: {
+  workspaceRoot?: FileRootRecord;
+  initialFile?: string;
+  onDirtyChange?: (dirty: boolean) => void;
+} = {}) {
+  const [rootKey, setRootKey] = useState<string | undefined>(
+    workspaceRoot?.key,
+  );
+  const [currentPath, setCurrentPath] = useState(() =>
+    parentPath(initialFile ?? ""),
+  );
+  const requestedFile = useRef(initialFile);
   const [keyword, setKeyword] = useState("");
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [fileModalOpen, setFileModalOpen] = useState(false);
@@ -288,12 +342,16 @@ export function FilesPage() {
   const accessPasswordEnabled = Form.useWatch("password_enabled", accessForm);
   const accessVisibility = Form.useWatch("visibility", accessForm);
   const queryClient = useQueryClient();
+  const storageScope = useStorageScope();
   const hasPermission = useAuthStore((state) => state.hasPermission);
   const editorByteSize = useMemo(
     () => new TextEncoder().encode(editorContent).length,
     [editorContent],
   );
   const editorDirty = editorContent !== editorOriginalContent;
+  useEffect(() => {
+    onDirtyChange?.(editorDirty);
+  }, [editorDirty, onDirtyChange]);
   const editorOverLimit = editorByteSize > MAX_EDITABLE_FILE_BYTES;
 
   useEffect(() => {
@@ -307,20 +365,40 @@ export function FilesPage() {
   const rootsQuery = useQuery({
     queryKey: ["admin-file-roots"],
     queryFn: fetchFileRoots,
+    enabled: !workspaceRoot,
   });
-  const roots = rootsQuery.data ?? [];
+  const roots = useMemo(
+    () => (workspaceRoot ? [workspaceRoot] : (rootsQuery.data ?? [])),
+    [workspaceRoot, rootsQuery.data],
+  );
 
   useEffect(() => {
-    if (!rootKey && roots.length > 0) {
-      setRootKey(roots[0].key);
+    if (workspaceRoot || !rootsQuery.data) return;
+    if (rootKey && roots.some((root) => root.key === rootKey)) {
+      rememberStorage(storageScope, "root", rootKey);
+    } else {
+      setRootKey(
+        roots.length
+          ? lastStorage(
+              storageScope,
+              "root",
+              roots.map((r) => r.key),
+              roots[0].key,
+            )
+          : undefined,
+      );
+      if (rootKey) {
+        setCurrentPath("");
+        setSelectedKey(null);
+      }
     }
-  }, [rootKey, roots]);
+  }, [storageScope, rootKey, roots, rootsQuery.data, workspaceRoot]);
 
   const selectedRoot = roots.find((root) => root.key === rootKey);
 
   const browserQuery = useQuery({
     queryKey: ["admin-file-browser", rootKey, currentPath],
-    enabled: Boolean(rootKey),
+    enabled: Boolean(selectedRoot),
     queryFn: () =>
       fetchFileBrowser({
         root_key: rootKey ?? "",
@@ -525,6 +603,7 @@ export function FilesPage() {
         root_key: variables.rootKey,
         path: variables.record.path,
         content: variables.content,
+        expected_updated_at: editorUpdatedAt,
       }),
     onSuccess: (record, variables) => {
       message.success(t("文件内容已保存"));
@@ -590,6 +669,9 @@ export function FilesPage() {
     },
   });
 
+  const [publishRoot, setPublishRoot] = useState<string>();
+  const canPublish =
+    !!rootKey && !workspaceRoot && hasPermission("system:file:update");
   const canCreate = hasPermission("system:file:create") && Boolean(rootKey);
   const {
     inputRef: uploadInput,
@@ -602,6 +684,7 @@ export function FilesPage() {
         throw new Error(t("请先选择文件根目录"));
       }
       await uploadManagedFile(file, {
+        publish: canPublish && publishRoot === rootKey,
         root_key: rootKey,
         path: currentPath || undefined,
         onUploadProgress: (percent) => update({ percent }),
@@ -699,35 +782,6 @@ export function FilesPage() {
     });
   };
 
-  const handleEditorKeyDown = (
-    event: ReactKeyboardEvent<HTMLTextAreaElement>,
-  ) => {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-      event.preventDefault();
-      if (editorDirty && !editorOverLimit && !updateContentMutation.isPending) {
-        saveContent();
-      }
-      return;
-    }
-    if (event.key !== "Tab") {
-      return;
-    }
-    event.preventDefault();
-    const target = event.currentTarget;
-    const start = target.selectionStart;
-    const end = target.selectionEnd;
-    const indentation = "  ";
-    setEditorContent(
-      `${target.value.slice(0, start)}${indentation}${target.value.slice(end)}`,
-    );
-    requestAnimationFrame(() => {
-      target.setSelectionRange(
-        start + indentation.length,
-        start + indentation.length,
-      );
-    });
-  };
-
   const openPreview = async (record: ManagedFileRecord) => {
     if (!rootKey || record.is_dir) {
       return;
@@ -779,14 +833,7 @@ export function FilesPage() {
           ? record.public_url
           : `/api/admin/files/download?root_key=${encodeURIComponent(rootKey ?? "")}&path=${encodeURIComponent(record.path)}`
         : record.url_path;
-    try {
-      await navigator.clipboard.writeText(
-        new URL(url, window.location.origin).toString(),
-      );
-      message.success(t("URL 已复制"));
-    } catch {
-      reportError(t("复制失败，请检查浏览器权限"));
-    }
+    await copyText(new URL(url, window.location.origin).toString());
   };
 
   const openPath = (path: string) => {
@@ -840,12 +887,30 @@ export function FilesPage() {
             onClick: () => openPreview(record),
           }
         : null,
-      {
-        key: "copy-url",
-        icon: <LinkOutlined />,
-        label: t("复制 URL"),
-        onClick: () => copyUrl(record),
-      },
+      workspaceRoot
+        ? null
+        : {
+            key: "copy-url",
+            icon: <LinkOutlined />,
+            label: t("复制 URL"),
+            onClick: () => copyUrl(record),
+          },
+      !workspaceRoot &&
+      rootKey &&
+      record.requires_password &&
+      record.public_url &&
+      hasPermission("system:file:update")
+        ? {
+            key: "copy-direct",
+            label: t("复制直达链接"),
+            icon: <LinkOutlined />,
+            onClick: () =>
+              void copyDirectLink(record.public_url ?? "", {
+                root_key: rootKey,
+                path: record.path,
+              }).catch(() => {}),
+          }
+        : null,
       !record.is_dir && hasPermission("system:file:download")
         ? {
             key: "download",
@@ -854,7 +919,7 @@ export function FilesPage() {
             onClick: () => downloadMutation.mutate(record),
           }
         : null,
-      !record.is_dir && hasPermission("system:file:update")
+      !workspaceRoot && !record.is_dir && hasPermission("system:file:update")
         ? {
             key: "access",
             icon: <LinkOutlined />,
@@ -1026,6 +1091,19 @@ export function FilesPage() {
       disabled: !canCreate,
       onClick: () => uploadInput.current?.click(),
     },
+    canPublish
+      ? {
+          key: "auto-publish",
+          label: (
+            <Space>
+              {t("上传后默认公开链接")}
+              <Switch size="small" checked={publishRoot === rootKey} />
+            </Space>
+          ),
+          onClick: () =>
+            setPublishRoot(publishRoot === rootKey ? undefined : rootKey),
+        }
+      : null,
     { type: "divider" },
     {
       key: "folder",
@@ -1059,6 +1137,22 @@ export function FilesPage() {
     }
   };
 
+  // Only open an attachment matched by the authenticated directory listing.
+  // A folder refresh after saving must not reopen it.
+  useEffect(() => {
+    const path = requestedFile.current;
+    if (!path || browserQuery.isFetching || !browserQuery.data) return;
+    requestedFile.current = undefined;
+    if (parentPath(path) !== currentPath) return;
+    const record = recordByPath.get(path);
+    if (!record || record.is_dir) {
+      reportError(t("附件已移动或删除"));
+      return;
+    }
+    setSelectedKey(path);
+    openItem(path);
+  });
+
   return (
     <div className="finder-page-shell">
       <FinderShell
@@ -1086,6 +1180,22 @@ export function FilesPage() {
         }}
         actions={
           <>
+            {rootKey && canPublish && (
+              <BatchPublish
+                key={`${rootKey}:${currentPath}`}
+                kind="files"
+                root={rootKey}
+                items={rows
+                  .filter(
+                    (item) =>
+                      !item.is_dir &&
+                      !item.requires_password &&
+                      item.visibility !== "public",
+                  )
+                  .map((item) => ({ key: item.path, name: item.name }))}
+                refresh={refreshFiles}
+              />
+            )}
             {canCreate ? (
               <Dropdown
                 menu={{ items: createMenuItems }}
@@ -1121,7 +1231,7 @@ export function FilesPage() {
                   type="secondary"
                   className="finder-sidebar-hint"
                 >
-                  {t("尚未在系统设置中配置文件根目录")}
+                  {t("请在存储配置中添加文件管理根目录")}
                 </Typography.Text>
               ) : null}
               {roots.map((root) => (
@@ -1162,7 +1272,7 @@ export function FilesPage() {
               )
         }
         statusAside={
-          selectedRoot ? (
+          selectedRoot && !workspaceRoot ? (
             <Typography.Text
               type="secondary"
               copyable={{
@@ -1381,6 +1491,12 @@ export function FilesPage() {
           ) : null}
           {accessEditing?.public_url ? (
             <Form.Item label={t("公开链接")}>
+              {rootKey && accessEditing.requires_password && (
+                <DirectLink
+                  link={accessEditing.public_url}
+                  resource={{ root_key: rootKey, path: accessEditing.path }}
+                />
+              )}
               <Typography.Text copyable>
                 {new URL(
                   accessEditing.public_url,
@@ -1448,17 +1564,24 @@ export function FilesPage() {
                   : t("尚无更新时间")}
               </Typography.Text>
             </div>
-            <Input.TextArea
-              aria-label={t("文件内容编辑器")}
-              className="managed-file-editor-textarea"
-              value={editorContent}
-              disabled={editorLoading || updateContentMutation.isPending}
-              autoSize={false}
-              spellCheck={false}
-              placeholder={t("输入文件内容")}
-              onChange={(event) => setEditorContent(event.target.value)}
-              onKeyDown={handleEditorKeyDown}
-            />
+            {!editorLoading && contentEditing && (
+              <Suspense fallback={<Spin />}>
+                <FileEditor
+                  key={contentEditing.path}
+                  filename={contentEditing.name}
+                  value={editorContent}
+                  onChange={setEditorContent}
+                  onSave={() => {
+                    if (
+                      editorDirty &&
+                      !editorOverLimit &&
+                      !updateContentMutation.isPending
+                    )
+                      saveContent();
+                  }}
+                />
+              </Suspense>
+            )}
             {editorOverLimit ? (
               <Typography.Text type="danger">
                 {t("当前内容超过 1 MiB，请缩减后再保存。")}
@@ -1474,12 +1597,14 @@ export function FilesPage() {
         footer={
           previewing ? (
             <Space wrap className="material-preview-actions">
-              <Button
-                icon={<LinkOutlined />}
-                onClick={() => copyUrl(previewing)}
-              >
-                {t("复制URL")}
-              </Button>
+              {!workspaceRoot && (
+                <Button
+                  icon={<LinkOutlined />}
+                  onClick={() => copyUrl(previewing)}
+                >
+                  {t("复制URL")}
+                </Button>
+              )}
               <PermissionButton
                 icon={<CloudDownloadOutlined />}
                 permission="system:file:download"

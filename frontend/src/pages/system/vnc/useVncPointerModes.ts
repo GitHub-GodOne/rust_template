@@ -10,7 +10,9 @@ import {
 // Overlay controls (such as Fit to window) must receive native taps even
 // when trackpad mode captures touch events on the surrounding stage.
 function isViewerControl(event: Event) {
-  return event.target instanceof Element && Boolean(event.target.closest("button"));
+  return (
+    event.target instanceof Element && Boolean(event.target.closest("button"))
+  );
 }
 
 type CaptureDocument = Document & { captureElement?: Element | null };
@@ -112,7 +114,7 @@ export type PointerSurface = {
 };
 
 /** noVNC: synthetic mouse events on its canvas. */
-const NOVNC_SURFACE: PointerSurface = {
+export const NOVNC_SURFACE: PointerSurface = {
   element: remoteCanvas,
   move: (canvas, x, y, buttons) =>
     canvas.dispatchEvent(
@@ -215,6 +217,7 @@ export function useVncPointerModes({
         return null;
       }
       const box = target.getBoundingClientRect();
+      if (box.width <= 0 || box.height <= 0) return null;
       gesture.setBounds(box.width, box.height, !boundsReady);
       boundsReady = box.width > 0 && box.height > 0;
       return { target, box };
@@ -349,10 +352,36 @@ export function useVncPointerModes({
     stage.addEventListener("touchmove", handleMove, options);
     stage.addEventListener("touchend", handleEnd, options);
     stage.addEventListener("touchcancel", handleEnd, options);
+    // Keyboard animations can resize the visual viewport without a window resize.
+    // Wait for noVNC to apply its new scale, then pan using the same remote point.
+    // Keep pinch-only canvas resizes independent so manual pans are not undone.
+    let frame = 0;
+    let previous = "";
     const handleResize = () => {
-      syncBounds();
-      placeCursor();
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const stageBox = stage.getBoundingClientRect();
+        const bounds = syncBounds();
+        if (!bounds || !boundsReady || !stageBox.height) return;
+        const size = [
+          stageBox.width,
+          stageBox.height,
+          stageBox.top,
+          window.visualViewport?.height,
+          window.visualViewport?.offsetTop,
+        ].join("/");
+        if (size !== previous) {
+          previous = size;
+          cursorMoveRef.current?.(
+            bounds.box.left + gesture.cursor.x,
+            bounds.box.top + gesture.cursor.y,
+          );
+        }
+        placeCursor();
+      });
     };
+    window.visualViewport?.addEventListener("resize", handleResize);
+    window.visualViewport?.addEventListener("scroll", handleResize);
     window.addEventListener("resize", handleResize);
     // The remote screen also moves or rescales without a window resize
     // (layout, remote resolution changes), so follow it directly.
@@ -362,7 +391,7 @@ export function useVncPointerModes({
     if (observedTarget) {
       observer.observe(observedTarget);
     }
-    const frame = requestAnimationFrame(handleResize);
+    handleResize();
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
@@ -374,9 +403,50 @@ export function useVncPointerModes({
       stage.removeEventListener("touchmove", handleMove, options);
       stage.removeEventListener("touchend", handleEnd, options);
       stage.removeEventListener("touchcancel", handleEnd, options);
+      window.visualViewport?.removeEventListener("resize", handleResize);
+      window.visualViewport?.removeEventListener("scroll", handleResize);
       window.removeEventListener("resize", handleResize);
     };
   }, [cursorRef, enabled, stageRef, surface, trackpad]);
+
+  // In direct-touch mode there is no synthetic cursor. Preserve the last
+  // touch as a fraction of the desktop so resizing cannot move it offscreen.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !enabled || trackpad || !cursorMoveRef.current) return;
+    let anchor: Point | undefined;
+    let frame = 0;
+    const remember = (e: PointerEvent) => {
+      if (!e.isPrimary || e.pointerType === "mouse" || isViewerControl(e))
+        return;
+      const box = surface.element(stage)?.getBoundingClientRect();
+      if (!box?.width || !box.height) return;
+      const x = (e.clientX - box.left) / box.width;
+      const y = (e.clientY - box.top) / box.height;
+      if (x >= 0 && x <= 1 && y >= 0 && y <= 1) anchor = { x, y };
+    };
+    const refresh = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const box = surface.element(stage)?.getBoundingClientRect();
+        if (anchor && box?.width && box.height)
+          cursorMoveRef.current?.(
+            box.left + anchor.x * box.width,
+            box.top + anchor.y * box.height,
+          );
+      });
+    };
+    const observer = new ResizeObserver(refresh);
+    observer.observe(stage);
+    stage.addEventListener("pointerup", remember, true);
+    window.visualViewport?.addEventListener("resize", refresh);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      stage.removeEventListener("pointerup", remember, true);
+      window.visualViewport?.removeEventListener("resize", refresh);
+    };
+  }, [enabled, stageRef, surface, trackpad]);
 
   // Direct mode with right click armed: the next tap or click becomes a right click.
   useEffect(() => {

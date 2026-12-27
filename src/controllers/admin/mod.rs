@@ -24,6 +24,7 @@ pub mod departments;
 pub mod dicts;
 pub mod email_templates;
 pub mod file_manager;
+mod share_link;
 pub mod http_client;
 pub mod im;
 pub mod image_api;
@@ -42,6 +43,8 @@ pub mod rathole;
 pub mod rdp;
 pub mod recycle_bin;
 pub mod remote_audio;
+pub mod public_spaces;
+pub mod claurst;
 pub mod remote_browser;
 pub mod remote_sessions;
 pub mod resource_visibility;
@@ -125,6 +128,16 @@ pub fn public_routes() -> Routes {
             "/public/files/{token}",
             get(file_manager::public_file).post(file_manager::public_file_with_password),
         )
+        .add("/public/spaces/{slug}",get(public_spaces::info).post(public_spaces::enter))
+        .add("/public/spaces/{slug}/messages",get(public_spaces::messages).post(public_spaces::send))
+        .add("/public/spaces/{slug}/files",get(public_spaces::browse))
+        .add("/public/spaces/{slug}/download",get(public_spaces::download))
+        .add("/public/spaces/{slug}/attachments",axum::routing::post(public_spaces::attach).layer(axum::extract::DefaultBodyLimit::max(65 * 1024 * 1024)))
+        .add("/public/spaces/{slug}/attachments/{id}",axum::routing::get(public_spaces::attachment))
+        .add("/public/spaces/{slug}/change",axum::routing::post(public_spaces::change))
+        .add("/public/spaces/{slug}/upload",axum::routing::post(public_spaces::upload).layer(axum::extract::DefaultBodyLimit::max(65 * 1024 * 1024)))
+        .add("/public/content/{kind}/{target}/{*path}", get(public_spaces::content))
+        .add("/api/admin/public-links/publish", post(public_spaces::publish))
         .add("/api/uploads/{id}", get(uploads::public_file))
         .add("/api/command-api/runs", post(commands::api_run_command))
         .add(
@@ -135,6 +148,10 @@ pub fn public_routes() -> Routes {
 
 fn core_routes(routes: Routes) -> Routes {
     routes
+        .add("/api/admin/public-spaces/targets",get(public_spaces::targets))
+        .add("/api/admin/public-spaces", get(public_spaces::list).post(public_spaces::create))
+        .add("/api/admin/public-spaces/{id}/invitation", post(public_spaces::invitation))
+        .add("/api/admin/public-spaces/{id}", axum::routing::put(public_spaces::update).delete(public_spaces::remove))
         .add("/api/admin/dashboard/overview", get(dashboard::overview))
         .add(
             "/api/admin/project-config",
@@ -621,6 +638,7 @@ fn im_routes(routes: Routes) -> Routes {
             "/api/admin/im/conversations/{id}",
             get(im::get).put(im::rename).delete(im::dissolve),
         )
+        .add("/api/admin/im/conversations/{id}/claurst", put(im::configure_bot))
         .add("/api/admin/im/conversations/{id}/members", post(im::invite))
         .add(
             "/api/admin/im/conversations/{id}/members/{user_id}",
@@ -681,6 +699,7 @@ fn certificate_routes(routes: Routes) -> Routes {
 fn log_setting_routes(routes: Routes) -> Routes {
     routes
         .add("/api/admin/logs", get(logs::list))
+        .add("/api/admin/runtime-history/{module}", get(logs::runtime_history))
         .add("/api/admin/logs/export", get(logs::export))
         .add(
             "/api/admin/logs/retention",
@@ -796,6 +815,7 @@ fn file_manager_routes(routes: Routes) -> Routes {
             post(file_manager::upload).layer(DefaultBodyLimit::disable()),
         )
         .add("/api/admin/files/rename", put(file_manager::rename))
+        .add("/api/admin/files/invitation", post(file_manager::invitation))
         .add("/api/admin/files/access", put(file_manager::update_access))
         .add(
             "/api/admin/files/content",
@@ -987,6 +1007,12 @@ fn remote_session_routes(routes: Routes) -> Routes {
 
 fn ssh_routes(routes: Routes) -> Routes {
     routes
+        .add("/api/admin/claurst/workspace", get(claurst::workspace).put(claurst::preferences::select))
+        .add("/api/admin/claurst/settings", get(claurst::preferences::get).put(claurst::preferences::save))
+        .add("/api/admin/claurst/models", get(claurst::models).post(claurst::discovery::list))
+        .add("/api/admin/claurst/sessions/{id}", get(claurst::history))
+        .add("/api/admin/claurst/tickets", post(claurst::ticket))
+        .add("/api/admin/claurst/ws", get(claurst::connect))
         .add("/api/admin/ssh/targets", get(ssh::targets))
         .add(
             "/api/admin/ssh/sessions",
@@ -1033,6 +1059,10 @@ fn vnc_routes(routes: Routes) -> Routes {
         .add(
             "/api/admin/remote-browser/workspace",
             get(remote_browser::workspace),
+        )
+        .add(
+            "/api/admin/remote-browser/diagnostics",
+            post(remote_browser::diagnostics),
         )
         .add(
             "/api/admin/remote-browser/settings",

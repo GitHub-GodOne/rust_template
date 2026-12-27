@@ -2,6 +2,13 @@ import { create } from "zustand";
 
 const contentZoomKey = "gpt-images-admin-content-zoom";
 const sidebarCollapsedKey = "gpt-images-admin-sidebar-collapsed";
+let sidebarOwner = "";
+const collapseKey = () => sidebarOwner ? sidebarCollapsedKey + "." + sidebarOwner : sidebarCollapsedKey;
+
+export function restoreSidebar(owner: string) {
+  sidebarOwner = owner;
+  useUiStore.setState({sidebarCollapsed: readStoredSidebarCollapsed()});
+}
 const sidebarOpenKeysKey = "gpt-images-admin-sidebar-open-keys";
 const dockVisibleKey = "gpt-images-admin-dock-visible";
 const sidebarWidthKey = "gpt-images-admin-sidebar-width";
@@ -32,7 +39,7 @@ function readStoredZoom() {
 }
 
 function readStoredSidebarCollapsed() {
-  return localStorage.getItem(sidebarCollapsedKey) === "true";
+  return (localStorage.getItem(collapseKey()) ?? localStorage.getItem(sidebarCollapsedKey)) === "true";
 }
 
 function readStoredDockVisible() {
@@ -111,11 +118,11 @@ export const useUiStore = create<UiState>((set, get) => ({
   toggleSidebarCollapsed: () =>
     set((state) => {
       const sidebarCollapsed = !state.sidebarCollapsed;
-      localStorage.setItem(sidebarCollapsedKey, String(sidebarCollapsed));
+      localStorage.setItem(collapseKey(), String(sidebarCollapsed));
       return { sidebarCollapsed };
     }),
   setSidebarCollapsed: (sidebarCollapsed) => {
-    localStorage.setItem(sidebarCollapsedKey, String(sidebarCollapsed));
+    localStorage.setItem(collapseKey(), String(sidebarCollapsed));
     set({ sidebarCollapsed });
   },
   setSidebarWidth: (width, persist = false) => {

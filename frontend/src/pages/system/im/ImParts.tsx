@@ -154,11 +154,23 @@ const MessageText = memo(function MessageText({
 export function MessageBody({
   message,
   onMediaLoad,
+  attachmentUrl,
 }: {
+  attachmentUrl?: string;
   message: ImMessage;
   onMediaLoad?: () => void;
 }) {
   if (message.kind === "image") {
+    if (attachmentUrl)
+      return (
+        <Image
+          className="im-image"
+          src={attachmentUrl}
+          loading="lazy"
+          alt={message.file_name ?? t("图片")}
+          onLoad={onMediaLoad}
+        />
+      );
     return <ImImage message={message} onLoad={onMediaLoad} />;
   }
   if (message.kind === "file") {
@@ -167,7 +179,13 @@ export function MessageBody({
         type="button"
         className="im-file"
         title={t("下载 {0}", message.file_name ?? "")}
-        onClick={() => void downloadImFile(message)}
+        onClick={() => {
+          if (!attachmentUrl) return void downloadImFile(message);
+          const link = document.createElement("a");
+          link.href = attachmentUrl;
+          link.download = message.file_name ?? "file";
+          link.click();
+        }}
       >
         <span className="im-file-text">
           <span className="im-file-name">{message.file_name}</span>

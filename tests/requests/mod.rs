@@ -16,6 +16,7 @@ mod rathole_activation;
 mod tunnel_pool;
 mod prepare_data;
 mod project_cli;
+mod public_spaces;
 mod recycle_bin;
 mod remote_audio;
 mod remote_sessions;

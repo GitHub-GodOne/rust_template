@@ -63,3 +63,30 @@ pub(crate) async fn record_with_trace(
         tracing::error!(error = err.to_string(), "failed to record operation log");
     }
 }
+
+/// Service events are not HTTP audit entries. A scheduled check or a single
+/// network session can produce several events with the same trace.
+pub(crate) async fn runtime(
+    db: &DatabaseConnection,
+    module: &str,
+    trace: &str,
+    action: &str,
+    level: &str,
+    message: &str,
+    reason: Option<&str>,
+) {
+    let log = operation_logs::ActiveModel {
+        trace_id: Set(Some(trace.to_owned())),
+        log_type: Set("operation".into()),
+        level: Set(level.into()),
+        module: Set(module.into()),
+        action: Set(format!("runtime.{action}")),
+        operator: Set(Some("system".into())),
+        message: Set(message.chars().take(2048).collect()),
+        error_message: Set(reason.map(|v| v.chars().take(1024).collect())),
+        ..Default::default()
+    };
+    if let Err(err) = log.insert(db).await {
+        tracing::error!(module, trace, action, error=%err,"cannot persist runtime event");
+    }
+}

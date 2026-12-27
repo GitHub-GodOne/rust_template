@@ -334,3 +334,196 @@ async fn groups_share_files_and_only_owners_manage_members() {
     })
     .await;
 }
+
+#[tokio::test]
+#[serial]
+async fn claurst_preferences_and_group_switch_are_scoped() {
+    request::<App, _, _>(|request, ctx| async move {
+        seed::<App>(&ctx).await.unwrap();
+        let admin = login(&request, "admin@example.com", "1234").await;
+        let (other_id, other) = user(&request, &admin, "workspace-admin@example.com", &[1]).await;
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let settings = "/api/admin/claurst/settings";
+        let workspace = "/api/admin/claurst/workspace";
+        let token = admin.1.to_str().unwrap().strip_prefix("Bearer ").unwrap();
+        prepare_data::confirm_password(&request, token, "1234").await;
+        // The operator fixture receives only system:im:chat. It must not
+        // inherit the server workspaces, credentials or bot controls.
+        let role = "/api/admin/roles/2/permissions";
+        let previous = get_json(&request, role, &admin).await;
+        let grant = request
+            .put(role)
+            .add_header(admin.0.clone(), admin.1.clone())
+            .json(&json!({"permission_ids":[180]}))
+            .await;
+        assert_eq!(grant.status_code(), 200);
+        let (member_id, member) = user(&request, &admin, "bot-member@example.com", &[2]).await;
+        for path in [settings, workspace] {
+            let response = request
+                .get(path)
+                .add_header(member.0.clone(), member.1.clone())
+                .await;
+            assert_eq!(response.status_code(), 403);
+        }
+        let stored = request
+            .put(settings)
+            .add_header(admin.0.clone(), admin.1.clone())
+            .json(&json!({
+              "directories":[{"name":"root","path":root.path()},{"name":"project","path":project}],
+              "enabled":true, "api_base":"https://models.invalid/v1", "provider":"openai",
+              "api_key":"fixture-not-a-key", "model":"example-model",
+              "quota":{"daily_limit":4,"users":{(member_id.to_string()):0}},
+              "workbench":{"provider":"anthropic","api_base":"https://desk.invalid","api_key":"workbench-test-only","model":"dev"}
+            }))
+            .await;
+        assert_eq!(stored.status_code(), 200, "{}", stored.text());
+        assert!(!stored.text().contains("fixture-not-a-key"));
+        let data = get_json(&request, settings, &admin).await;
+        assert_eq!(data["has_key"], true);
+        assert_eq!(data["has_workbench_key"], true);
+        assert!(!data.to_string().contains("workbench-test-only"));
+        let info=get_json(&request, workspace,&admin).await;
+        assert_eq!(info["workbench"]["model"], "dev");
+        assert!(!info.to_string().contains("workbench-test-only"));
+        assert_eq!(info["usage"]["limit"],4);
+        assert!(info["tools"].as_array().unwrap().iter().any(|v|v=="AskUserQuestion"));
+        let mut changed_work = data["settings"].clone();
+        changed_work["workbench"]["api_base"]=json!("https://moved.invalid");
+        let moved=request.put(settings).add_header(admin.0.clone(),admin.1.clone()).json(&changed_work).await;
+        assert_eq!(moved.status_code(),400);
+        assert!(data["settings"].get("api_key").is_none());
+        let mut changed = data["settings"].clone();
+        changed["api_base"] = json!("https://other.invalid/v1");
+        let rejected = request
+            .put(settings)
+            .add_header(admin.0.clone(), admin.1.clone())
+            .json(&changed)
+            .await;
+        assert_eq!(
+            rejected.status_code(),
+            400,
+            "a saved key cannot be reassigned to a different endpoint"
+        );
+        let select = request
+            .put(workspace)
+            .add_header(admin.0.clone(), admin.1.clone())
+            .json(&json!({"cwd":project}))
+            .await;
+        assert_eq!(select.status_code(), 200);
+        assert_eq!(
+            get_json(&request, workspace, &admin).await["cwd"],
+            json!(project)
+        );
+        assert_eq!(
+            get_json(&request, workspace, &other).await["cwd"],
+            json!(root.path())
+        );
+        let invalid = request
+            .put(workspace)
+            .add_header(other.0.clone(), other.1.clone())
+            .json(&json!({"cwd":root.path().parent()}))
+            .await;
+        assert_eq!(invalid.status_code(), 400);
+
+        let direct = post_json(
+            &request,
+            "/api/admin/im/conversations/direct",
+            &admin,
+            json!({"user_id":other_id}),
+        )
+        .await;
+        let group = post_json(
+            &request,
+            "/api/admin/im/conversations/group",
+            &admin,
+            json!({"name":"Bot group","member_ids":[other_id,member_id]}),
+        )
+        .await;
+        assert_eq!(group["claurst_enabled"], false);
+        assert_eq!(group["claurst_available"], true);
+        for (conversation, status) in [(&direct, 400), (&group, 200)] {
+            let path = format!("/api/admin/im/conversations/{}/claurst", conversation["id"]);
+            let response = request
+                .put(&path)
+                .add_header(admin.0.clone(), admin.1.clone())
+                .json(&json!({"enabled":true}))
+                .await;
+            assert_eq!(response.status_code(), status);
+        }
+        let group_path = format!("/api/admin/im/conversations/{}", group["id"]);
+        assert_eq!(
+            get_json(&request, &group_path, &other).await["claurst_enabled"],
+            true
+        );
+        let denied = request
+            .put(&format!("{group_path}/claurst"))
+            .add_header(member.0.clone(), member.1.clone())
+            .json(&json!({"enabled":false}))
+            .await;
+        assert_eq!(denied.status_code(), 403);
+        // A bare mention generates local help, without contacting a provider.
+        let messages = format!("{group_path}/messages");
+        post_json(&request, &messages, &member, json!({"content":"@Claurst"})).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let rows = get_json(&request, &messages, &member).await;
+                if let Some(bot) = rows
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["kind"] == "claurst")
+                {
+                    assert_eq!(bot["sender_name"], "Claurst");
+                    assert!(bot["sender_id"].is_null());
+                    assert!(bot["content"].as_str().unwrap().contains("@Claurst"));
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("expected a reply to a group member");
+        post_json(&request,&messages,&member,json!({"content":"@Claurst a blocked task"})).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let rows=get_json(&request,&messages,&member).await;
+                if rows.as_array().unwrap().iter().any(|r|r["kind"]=="claurst" && r["content"].as_str().unwrap().contains("额度已用完")) {break;}
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }).await.expect("a zero quota blocks the bot before any provider request");
+        let remove = request
+            .put(&format!("{group_path}/claurst"))
+            .add_header(admin.0.clone(), admin.1.clone())
+            .json(&json!({"enabled":false}))
+            .await;
+        assert_eq!(remove.status_code(), 200);
+        assert_eq!(
+            get_json(&request, &group_path, &other).await["claurst_enabled"],
+            false
+        );
+
+        let restored = request
+            .put(role)
+            .add_header(admin.0.clone(), admin.1.clone())
+            .json(&previous)
+            .await;
+        assert_eq!(restored.status_code(), 200);
+
+        // Avoid leaving a temporary path or a mock endpoint in other tests.
+        use gpt_images::models::_entities::claurst_preferences::{Column, Entity};
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        Entity::delete_many()
+            .filter(
+                Column::Id
+                    .eq("settings")
+                    .or(Column::Id.eq(format!("tasks:{member_id}")))
+                    .or(Column::Value.eq(json!(project).to_string())),
+            )
+            .exec(&ctx.db)
+            .await
+            .unwrap();
+    })
+    .await;
+}

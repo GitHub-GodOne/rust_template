@@ -1,18 +1,30 @@
-import { ConfigProvider, Grid, Layout, Spin, theme } from "antd";
-import { type CSSProperties, Suspense, lazy, useEffect, useState } from "react";
+import { CompressOutlined, CopyOutlined } from "@ant-design/icons";
+import { Button, ConfigProvider, Grid, Layout, Spin, theme } from "antd";
+import {
+  type CSSProperties,
+  Suspense,
+  lazy,
+  useEffect,
+  useLayoutEffect,
+  useState,
+} from "react";
 import { Outlet, useLocation } from "react-router-dom";
+import { t } from "../i18n";
 import { useAuthStore } from "../stores/auth";
 import { useRemoteAudioStore } from "../stores/remoteAudio";
-import { useUiStore } from "../stores/ui";
+import { restoreSidebar, useUiStore } from "../stores/ui";
 import { AdminDock } from "./AdminDock";
 import { AdminTabs } from "./AdminTabs";
 import { HeaderBar } from "./HeaderBar";
 import { MenuCommandPalette } from "./MenuCommandPalette";
 import { Sidebar } from "./Sidebar";
+import { WorkspaceHome } from "./WorkspaceHome";
+import { fullscreenEnabled, useMobileFullscreen } from "./mobileFullscreen";
 import { ShortcutProvider, useShortcut } from "./shortcuts/ShortcutProvider";
 import { useRealtimeEvents } from "./useRealtimeEvents";
 import "./content-fill.css";
 
+const ClaurstPage = lazy(() => import("../pages/system/claurst/ClaurstPage"));
 const RemoteBrowserPage = lazy(
   () => import("../pages/system/remote-browser/RemoteBrowserPage"),
 );
@@ -44,6 +56,7 @@ export function AdminLayout() {
 
 function AdminWorkspace() {
   useRealtimeEvents();
+  const [tabsOpen, setTabsOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [menuSearchOpen, setMenuSearchOpen] = useState(false);
   const [sshPageMounted, setSshPageMounted] = useState(false);
@@ -64,6 +77,10 @@ function AdminWorkspace() {
     state.hasPermission("system:vnc:list"),
   );
   const contentZoom = useUiStore((state) => state.contentZoom);
+  const owner = useAuthStore((s) => s.user?.pid);
+  useLayoutEffect(() => {
+    if (owner) restoreSidebar(owner);
+  }, [owner]);
   const collapsed = useUiStore((state) => state.sidebarCollapsed);
   const dockVisible = useUiStore((state) => state.dockVisible);
   const toggleSidebarCollapsed = useUiStore(
@@ -96,7 +113,38 @@ function AdminWorkspace() {
   const isChatPage =
     location.pathname.replace(/\/$/, "") === "/admin/system/im";
   const isBrowserPage = location.pathname === "/admin/system/remote-browser";
-  const isKeepAlivePage = isBrowserPage || isSshPage || isVncPage || isRdpPage;
+  const isClaurst = location.pathname === "/admin/system/claurst";
+  const superAdmin = useAuthStore((s) =>
+    s.roles.some((r) => r.code === "super_admin"),
+  );
+  const [claurstMounted, setClaurstMounted] = useState(false);
+  const canUseClaurst = useAuthStore((s) =>
+    s.hasPermission("system:claurst:list"),
+  );
+  useEffect(() => {
+    if (isClaurst && canUseClaurst) setClaurstMounted(true);
+    const close = () => setClaurstMounted(false);
+    window.addEventListener("claurst:close", close);
+    return () => window.removeEventListener("claurst:close", close);
+  }, [isClaurst, canUseClaurst]);
+  const { query: fullscreen } = useMobileFullscreen();
+  const [exitKey, setExitKey] = useState<string>();
+  const immersive =
+    exitKey !== location.key &&
+    fullscreenEnabled(location.pathname, fullscreen.data);
+  const finder = ["/admin/system/uploads", "/admin/system/files"].includes(
+    location.pathname,
+  );
+  const needsBar =
+    immersive &&
+    !finder &&
+    !isChatPage &&
+    !(isClaurst && superAdmin && canUseClaurst) &&
+    !(isSshPage && hasSshPermission) &&
+    !(isRdpPage && hasRdpPermission) &&
+    !(isVncPage && hasVncPermission);
+  const isKeepAlivePage =
+    isClaurst || isBrowserPage || isSshPage || isVncPage || isRdpPage;
   const {
     token: { borderRadiusLG },
   } = theme.useToken();
@@ -123,7 +171,7 @@ function AdminWorkspace() {
 
   return (
     <Layout
-      className={`admin-root${isChatPage ? " admin-chat-open" : ""}${dockVisible ? " admin-dock-visible" : ""}`}
+      className={`admin-root ${immersive ? "mobile-immersive" : "mobile-embedded"}${isChatPage && immersive ? " admin-chat-open" : isClaurst && canUseClaurst && immersive ? " admin-claurst-open" : ""}${dockVisible ? " admin-dock-visible" : ""}`}
     >
       <Sidebar
         collapsed={collapsed}
@@ -134,11 +182,34 @@ function AdminWorkspace() {
       />
       <Layout className="admin-main-layout">
         <HeaderBar
+          openTabs={() => setTabsOpen(true)}
+          mobile={isMobile}
           collapsed={isMobile ? true : collapsed}
           onToggle={toggleMenu}
           onOpenMenuSearch={() => setMenuSearchOpen(true)}
         />
-        <AdminTabs />
+        <AdminTabs
+          key={owner}
+          open={tabsOpen}
+          close={() => setTabsOpen(false)}
+        />
+        {needsBar && (
+          <nav className="mobile-workspace-bar">
+            <WorkspaceHome />
+            <Button
+              type="text"
+              icon={<CopyOutlined />}
+              aria-label={t("已打开的标签页")}
+              onClick={() => setTabsOpen(true)}
+            />
+            <Button
+              type="text"
+              icon={<CompressOutlined />}
+              aria-label={t("退出全屏")}
+              onClick={() => setExitKey(location.key)}
+            />
+          </nav>
+        )}
         <Content className="admin-content-shell">
           <div className="admin-content-frame">
             <ConfigProvider
@@ -170,6 +241,13 @@ function AdminWorkspace() {
                     <div hidden={!isVncPage}>
                       <Suspense fallback={loading}>
                         <VncPage visible={isVncPage} />
+                      </Suspense>
+                    </div>
+                  ) : null}
+                  {claurstMounted && canUseClaurst ? (
+                    <div hidden={!isClaurst}>
+                      <Suspense fallback={loading}>
+                        <ClaurstPage visible={isClaurst} />
                       </Suspense>
                     </div>
                   ) : null}

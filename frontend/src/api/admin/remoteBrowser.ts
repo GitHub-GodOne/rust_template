@@ -9,6 +9,8 @@ export interface BrowserStatus {
   architecture: string;
   install_package: string | null;
   installing: boolean;
+  display_ready: boolean;
+  can_install_display: boolean;
   install_error: string | null;
 }
 
@@ -28,6 +30,7 @@ export async function installBrowser() {
 
 export interface BrowserSettings {
   cdp: boolean;
+  proxy: string | null;
   restore: boolean;
   clear_on_disconnect: boolean;
 }
@@ -86,4 +89,27 @@ export function openBrowserSocket(ticket: string) {
   const url = new URL(`/api${root}/ws`, location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   return new WebSocket(url, ["remote-browser-v1", `ticket.${ticket}`]);
+}
+
+export type NetworkReport = {
+  proxied: boolean;
+  checked_at: string;
+  checks: {
+    host: string;
+    elapsed_ms: number;
+    http_status: number | null;
+    result: "http" | "dns" | "tls" | "timeout" | "connect" | "proxy";
+  }[];
+};
+
+export async function diagnoseNetwork() {
+  return unwrap(
+    (
+      await apiClient.post<ApiResponse<NetworkReport>>(
+        `${root}/diagnostics`,
+        null,
+        { timeout: 15000 },
+      )
+    ).data,
+  );
 }

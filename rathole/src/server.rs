@@ -1,6 +1,7 @@
 use crate::config::{Config, ServerConfig, ServerServiceConfig, ServiceType, TransportType};
 use crate::config_watcher::{ConfigChange, ServerServiceChange};
 use crate::constants::UDP_BUFFER_SIZE;
+use crate::events;
 use crate::helper::write_and_flush;
 use crate::multi_map::MultiMap;
 use crate::protocol::Hello::{ControlChannelHello, DataChannelHello};
@@ -144,6 +145,7 @@ impl<T: 'static + Transport> Server<T> {
             .await
             .with_context(|| "Failed to listen at `server.bind_addr`")?;
         info!("Listening at {}", self.config.bind_addr);
+        events::send("listening", &self.config.bind_addr, None).await;
 
         // Retry at least every 100ms
         let mut backoff = ExponentialBackoff {
@@ -159,6 +161,7 @@ impl<T: 'static + Transport> Server<T> {
                 ret = self.transport.accept(&l) => {
                     match ret {
                         Err(err) => {
+                            events::send("accept_error",&self.config.bind_addr,Some(&err)).await;
                             // Detects whether it's an IO error
                             if let Some(err) = err.downcast_ref::<io::Error>() {
                                 // If it is an IO error, then it's possibly an
@@ -187,17 +190,20 @@ impl<T: 'static + Transport> Server<T> {
                                             let services = self.services.clone();
                                             let control_channels = self.control_channels.clone();
                                             let server_config = self.config.clone();
-                                            tokio::spawn(async move {
+                                            events::spawn(async move {
                                                 if let Err(err) = handle_connection(conn, services, control_channels, server_config).await {
+                                                    events::send("connection_error",&addr.to_string(),Some(&err)).await;
                                                     error!("{:#}", err);
                                                 }
                                             }.instrument(info_span!("connection", %addr)));
                                         }, Err(e) => {
+                                            events::send("handshake_error",&addr.to_string(),Some(&e)).await;
                                             error!("{:#}", e);
                                         }
                                     }
                                 },
                                 Err(e) => {
+                                    events::send("handshake_timeout",&addr.to_string(),None).await;
                                     error!("Transport handshake timeout: {}", e);
                                 }
                             }
@@ -362,6 +368,7 @@ async fn do_control_channel_handshake<T: 'static + Transport>(
         conn.flush().await?;
 
         info!(service = %service_config.name, "Control channel established");
+        let subject = format!("{} · {}", service_config.name, service_config.bind_addr);
         let handle = ControlChannelHandle::new(
             conn,
             service_config,
@@ -373,6 +380,8 @@ async fn do_control_channel_handshake<T: 'static + Transport>(
 
         // Insert the new handle
         let _ = h.insert(service_digest, session_key, handle);
+        drop(h);
+        events::send("connected", &subject, None).await;
     }
 
     Ok(())
@@ -399,6 +408,7 @@ async fn do_data_channel_handshake<T: 'static + Transport>(
                 .with_context(|| "Data channel for a stale control channel")?;
         }
         None => {
+            events::send("data_error", "unknown channel", None).await;
             warn!("Data channel has incorrect nonce");
         }
     }
@@ -464,7 +474,7 @@ where
 
         let shutdown_rx_clone = shutdown_tx.subscribe();
         match bound {
-            Bound::Tcp(listener) => tokio::spawn(
+            Bound::Tcp(listener) => events::spawn(
                 async move {
                     if let Err(e) = run_tcp_connection_pool::<T>(
                         listener,
@@ -480,7 +490,7 @@ where
                 }
                 .instrument(Span::current()),
             ),
-            Bound::Udp(listener) => tokio::spawn(
+            Bound::Udp(listener) => events::spawn(
                 async move {
                     if let Err(e) = run_udp_connection_pool::<T>(
                         listener,
@@ -506,15 +516,18 @@ where
             heartbeat_interval,
         };
 
+        let name = service.name.clone();
         // Run the control channel
-        tokio::spawn(
+        events::spawn(
             async move {
-                if let Err(err) = ch.run().await {
-                    error!("{:#}", err);
-                }
+                let result = ch.run().await;
                 // Release only this connection. A replacement may already exist.
                 if let Some(channels) = channels.upgrade() {
                     channels.write().await.remove2(&session_key);
+                }
+                match result {
+                    Err(err) => events::send("connection_error", &name, Some(&err)).await,
+                    Ok(()) => events::send("disconnected", &name, None).await,
                 }
             }
             .instrument(Span::current()),
@@ -554,13 +567,17 @@ impl<T: Transport> ControlChannel<T> {
             tokio::select! {
                 // The client reads commands and never writes on this stream
                 // after authentication. EOF must also release an idle port.
-                _ = self.conn.read_u8() => break,
+                result = self.conn.read_u8() => {
+                    if let Err(err)=result {
+                        if err.kind()!=io::ErrorKind::UnexpectedEof { return Err(err.into()); }
+                    }
+                    break;
+                },
                 val = self.data_ch_req_rx.recv() => {
                     match val {
                         Some(_) => {
                             if let Err(e) = self.write_and_flush(&create_ch_cmd).await {
-                                error!("{:#}", e);
-                                break;
+                                return Err(e);
                             }
                         }
                         None => {
@@ -570,8 +587,7 @@ impl<T: Transport> ControlChannel<T> {
                 },
                 _ = time::sleep(Duration::from_secs(self.heartbeat_interval)), if self.heartbeat_interval != 0 => {
                             if let Err(e) = self.write_and_flush(&heartbeat).await {
-                                error!("{:#}", e);
-                                break;
+                                return Err(e);
                             }
                 }
                 // Wait for the shutdown signal
@@ -594,7 +610,7 @@ fn tcp_listen_and_send(
 ) -> mpsc::Receiver<TcpStream> {
     let (tx, rx) = mpsc::channel(CHAN_SIZE);
 
-    tokio::spawn(async move {
+    events::spawn(async move {
         info!("Listening at {:?}", l.local_addr());
 
         // Retry at least every 1s
@@ -664,8 +680,15 @@ async fn run_tcp_connection_pool<T: Transport>(
         loop {
             if let Some(mut ch) = data_ch_rx.recv().await {
                 if write_and_flush(&mut ch, &cmd).await.is_ok() {
-                    tokio::spawn(async move {
-                        let _ = copy_bidirectional(&mut ch, &mut visitor).await;
+                    events::spawn(async move {
+                        let peer = visitor
+                            .peer_addr()
+                            .map(|address| address.to_string())
+                            .unwrap_or_default();
+                        events::send("visitor", &peer, None).await;
+                        if let Err(err) = copy_bidirectional(&mut ch, &mut visitor).await {
+                            events::send("data_error", &peer, Some(&err.into())).await;
+                        }
                     });
                     break;
                 } else {

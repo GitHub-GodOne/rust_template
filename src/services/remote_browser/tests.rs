@@ -119,6 +119,7 @@ async fn follows_only_its_private_child() -> Result<()> {
                 .1,
             "--",
             "--headless",
+            "--remote-debugging-address=127.0.0.1",
             "--remote-debugging-port=0",
             "--do-not-de-elevate",
             &profile,

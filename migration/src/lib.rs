@@ -69,13 +69,18 @@ mod m20261208_000060_rathole_activation;
 mod m20261208_000061_command_run_on_startup;
 mod m20261215_000062_blog_sites;
 mod m20261216_000063_remote_browser;
+mod m20261220_000064_public_spaces;
+mod m20261221_000065_claurst;
+mod m20261222_000066_claurst_workspaces;
+mod m20261223_000067_public_space_permissions;
+mod version;
 
 pub struct Migrator;
 
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![
+        let migrations: Vec<Box<dyn MigrationTrait>> = vec![
             Box::new(m20220101_000001_users::Migration),
             Box::new(m20260527_000001_refresh_tokens::Migration),
             Box::new(m20260527_000002_rbac::Migration),
@@ -140,7 +145,12 @@ impl MigratorTrait for Migrator {
             Box::new(m20261208_000061_command_run_on_startup::Migration),
             Box::new(m20261215_000062_blog_sites::Migration),
             Box::new(m20261216_000063_remote_browser::Migration),
+            Box::new(m20261220_000064_public_spaces::Migration),
+            Box::new(m20261221_000065_claurst::Migration),
+            Box::new(m20261222_000066_claurst_workspaces::Migration),
+            Box::new(m20261223_000067_public_space_permissions::Migration),
             // inject-above (do not remove this comment)
-        ]
+        ];
+        migrations.into_iter().map(version::portable).collect()
     }
 }

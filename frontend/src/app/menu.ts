@@ -47,6 +47,19 @@ export const defaultAdminMenus: AdminMenuItem[] = [
     permission: "dashboard:view",
   },
   {
+    key: "utilities",
+    label: t("便捷管理"),
+    icon: "appstore",
+    children: [
+      {
+        key: "system-bookmarks",
+        path: "/admin/system/bookmarks",
+        label: t("网址收藏"),
+        icon: "star",
+      },
+    ],
+  },
+  {
     key: "system",
     label: t("系统管理"),
     icon: "setting",
@@ -274,6 +287,13 @@ export const defaultAdminMenus: AdminMenuItem[] = [
         path: "/admin/system/rdp",
         icon: "monitor",
         permission: "system:rdp:list",
+      },
+      {
+        key: "system-claurst",
+        label: "Claurst",
+        path: "/admin/system/claurst",
+        icon: "code",
+        permission: "system:claurst:list",
       },
       {
         key: "system-remote-browser",

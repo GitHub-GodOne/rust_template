@@ -1,0 +1,827 @@
+{
+  "version": "0.2.1",
+  "commands": [
+    {
+      "name": "help",
+      "group": "Session & Navigation",
+      "help": "Show available commands and usage information",
+      "aliases": [
+        "h",
+        "?"
+      ]
+    },
+    {
+      "name": "clear",
+      "group": "Session & Navigation",
+      "help": "Clear the conversation history",
+      "aliases": [
+        "c",
+        "reset"
+      ]
+    },
+    {
+      "name": "new",
+      "group": "Session & Navigation",
+      "help": "Start a fresh session — keeps your model, provider and directory",
+      "aliases": []
+    },
+    {
+      "name": "move",
+      "group": "Session & Navigation",
+      "help": "Re-home this session to another worktree of the same project",
+      "aliases": []
+    },
+    {
+      "name": "exit",
+      "group": "Session & Navigation",
+      "help": "Exit Claurst",
+      "aliases": [
+        "quit",
+        "q"
+      ]
+    },
+    {
+      "name": "resume",
+      "group": "Session & Navigation",
+      "help": "Resume a previous conversation",
+      "aliases": [
+        "r",
+        "continue"
+      ]
+    },
+    {
+      "name": "session",
+      "group": "Session & Navigation",
+      "help": "Show or manage conversation sessions",
+      "aliases": [
+        "remote"
+      ]
+    },
+    {
+      "name": "sessions",
+      "group": "Session & Navigation",
+      "help": "",
+      "aliases": []
+    },
+    {
+      "name": "fork",
+      "group": "Session & Navigation",
+      "help": "Fork the current session into a new branch",
+      "aliases": []
+    },
+    {
+      "name": "branch",
+      "group": "Session & Navigation",
+      "help": "Create a branch of the current conversation at this point",
+      "aliases": []
+    },
+    {
+      "name": "tag",
+      "group": "Session & Navigation",
+      "help": "Toggle a searchable tag on the current session",
+      "aliases": []
+    },
+    {
+      "name": "rename",
+      "group": "Session & Navigation",
+      "help": "Rename the current session",
+      "aliases": []
+    },
+    {
+      "name": "rewind",
+      "group": "Session & Navigation",
+      "help": "Interactively select a message to rewind to",
+      "aliases": []
+    },
+    {
+      "name": "compact",
+      "group": "Session & Navigation",
+      "help": "Compact the conversation to reduce token usage",
+      "aliases": []
+    },
+    {
+      "name": "model",
+      "group": "Model & Provider",
+      "help": "Show or change the current model",
+      "aliases": []
+    },
+    {
+      "name": "providers",
+      "group": "Model & Provider",
+      "help": "List available AI providers and their status",
+      "aliases": []
+    },
+    {
+      "name": "connect",
+      "group": "Model & Provider",
+      "help": "Connect an AI provider",
+      "aliases": []
+    },
+    {
+      "name": "thinking",
+      "group": "Model & Provider",
+      "help": "Toggle extended thinking mode",
+      "aliases": [
+        "think"
+      ]
+    },
+    {
+      "name": "effort",
+      "group": "Model & Provider",
+      "help": "Set the model's thinking effort (low | normal | high)",
+      "aliases": []
+    },
+    {
+      "name": "advisor",
+      "group": "Model & Provider",
+      "help": "Set or unset the server-side advisor model",
+      "aliases": []
+    },
+    {
+      "name": "fast",
+      "group": "Model & Provider",
+      "help": "Toggle fast mode (uses a faster/cheaper model)",
+      "aliases": [
+        "speed"
+      ]
+    },
+    {
+      "name": "turns",
+      "group": "Model & Provider",
+      "help": "",
+      "aliases": []
+    },
+    {
+      "name": "yolo",
+      "group": "Model & Provider",
+      "help": "",
+      "aliases": []
+    },
+    {
+      "name": "poke",
+      "group": "Model & Provider",
+      "help": "",
+      "aliases": []
+    },
+    {
+      "name": "config",
+      "group": "Configuration & Settings",
+      "help": "Show or modify configuration settings",
+      "aliases": [
+        "settings"
+      ]
+    },
+    {
+      "name": "keybindings",
+      "group": "Configuration & Settings",
+      "help": "Create or open ~/.claurst/keybindings.json",
+      "aliases": []
+    },
+    {
+      "name": "permissions",
+      "group": "Configuration & Settings",
+      "help": "View or change tool permission settings",
+      "aliases": []
+    },
+    {
+      "name": "hooks",
+      "group": "Configuration & Settings",
+      "help": "Show configured event hooks",
+      "aliases": []
+    },
+    {
+      "name": "import-config",
+      "group": "Configuration & Settings",
+      "help": "Import CLAUDE.md and settings.json from ~/.claude",
+      "aliases": []
+    },
+    {
+      "name": "privacy-settings",
+      "group": "Configuration & Settings",
+      "help": "Open Claurst privacy settings",
+      "aliases": []
+    },
+    {
+      "name": "mcp",
+      "group": "Configuration & Settings",
+      "help": "Show MCP server status and manage connections",
+      "aliases": []
+    },
+    {
+      "name": "output-style",
+      "group": "Configuration & Settings",
+      "help": "Show or switch the current output style",
+      "aliases": []
+    },
+    {
+      "name": "theme",
+      "group": "Configuration & Settings",
+      "help": "Show or change the current theme",
+      "aliases": []
+    },
+    {
+      "name": "statusline",
+      "group": "Configuration & Settings",
+      "help": "Configure what is shown in the status line",
+      "aliases": []
+    },
+    {
+      "name": "cc-statusline",
+      "group": "Configuration & Settings",
+      "help": "",
+      "aliases": []
+    },
+    {
+      "name": "vim",
+      "group": "Configuration & Settings",
+      "help": "Toggle vim keybinding mode on/off",
+      "aliases": [
+        "vi"
+      ]
+    },
+    {
+      "name": "voice",
+      "group": "Configuration & Settings",
+      "help": "Toggle voice input mode on/off",
+      "aliases": []
+    },
+    {
+      "name": "terminal-setup",
+      "group": "Configuration & Settings",
+      "help": "Help configure your terminal for optimal Claurst use",
+      "aliases": []
+    },
+    {
+      "name": "add-dir",
+      "group": "Configuration & Settings",
+      "help": "Add a directory to Claurst's allowed workspace paths",
+      "aliases": []
+    },
+    {
+      "name": "commit",
+      "group": "Code & Git",
+      "help": "Ask Claurst to commit staged changes",
+      "aliases": []
+    },
+    {
+      "name": "diff",
+      "group": "Code & Git",
+      "help": "Show git diff of changes in the working directory",
+      "aliases": []
+    },
+    {
+      "name": "changes",
+      "group": "Code & Git",
+      "help": "",
+      "aliases": []
+    },
+    {
+      "name": "undo",
+      "group": "Code & Git",
+      "help": "Revert all file changes from the last assistant turn (alias: /revert)",
+      "aliases": []
+    },
+    {
+      "name": "revert",
+      "group": "Code & Git",
+      "help": "Revert file changes from an assistant turn back to pre-turn state",
+      "aliases": []
+    },
+    {
+      "name": "checkpoints",
+      "group": "Code & Git",
+      "help": "List assistant turns that have recorded file changes",
+      "aliases": []
+    },
+    {
+      "name": "snapshot",
+      "group": "Code & Git",
+      "help": "Show shadow-git diff of file changes from an assistant turn",
+      "aliases": []
+    },
+    {
+      "name": "review",
+      "group": "Code & Git",
+      "help": "Review code changes via LLM and optionally post to GitHub PR",
+      "aliases": []
+    },
+    {
+      "name": "security-review",
+      "group": "Code & Git",
+      "help": "Run a security review of the current project",
+      "aliases": []
+    },
+    {
+      "name": "init",
+      "group": "Code & Git",
+      "help": "Initialize a new project with AGENTS.md",
+      "aliases": []
+    },
+    {
+      "name": "search",
+      "group": "Code & Git",
+      "help": "Search across all sessions",
+      "aliases": []
+    },
+    {
+      "name": "files",
+      "group": "Search & Files",
+      "help": "List files referenced in the current conversation",
+      "aliases": []
+    },
+    {
+      "name": "context",
+      "group": "Search & Files",
+      "help": "Show context window usage (tokens used / available)",
+      "aliases": []
+    },
+    {
+      "name": "ctx-viz",
+      "group": "Search & Files",
+      "help": "Visualize context window usage breakdown by category",
+      "aliases": [
+        "context-visualizer",
+        "ctx"
+      ]
+    },
+    {
+      "name": "memory",
+      "group": "Memory & Context",
+      "help": "View, edit, or clear AGENTS.md memory files",
+      "aliases": []
+    },
+    {
+      "name": "usage",
+      "group": "Memory & Context",
+      "help": "Show API usage, quotas, and rate limit status",
+      "aliases": []
+    },
+    {
+      "name": "extra-usage",
+      "group": "Memory & Context",
+      "help": "Show detailed usage statistics: calls, cache, tools",
+      "aliases": []
+    },
+    {
+      "name": "cost",
+      "group": "Memory & Context",
+      "help": "Show token usage and cost for this session",
+      "aliases": []
+    },
+    {
+      "name": "stats",
+      "group": "Memory & Context",
+      "help": "Show token usage and cost statistics",
+      "aliases": []
+    },
+    {
+      "name": "status",
+      "group": "Memory & Context",
+      "help": "Show comprehensive system and session status",
+      "aliases": []
+    },
+    {
+      "name": "insights",
+      "group": "Memory & Context",
+      "help": "Generate a session analysis report with conversation statistics",
+      "aliases": []
+    },
+    {
+      "name": "rate-limit-options",
+      "group": "Memory & Context",
+      "help": "Show rate limit tiers and current rate limit status",
+      "aliases": []
+    },
+    {
+      "name": "agents",
+      "group": "Agents & Tasks",
+      "help": "Manage and configure sub-agents",
+      "aliases": []
+    },
+    {
+      "name": "tasks",
+      "group": "Agents & Tasks",
+      "help": "List and manage background tasks",
+      "aliases": [
+        "bashes"
+      ]
+    },
+    {
+      "name": "goal",
+      "group": "Agents & Tasks",
+      "help": "Set or manage a durable long-running goal for autonomous work",
+      "aliases": []
+    },
+    {
+      "name": "managed-agents",
+      "group": "Agents & Tasks",
+      "help": "Configure and manage the manager-executor agent architecture",
+      "aliases": []
+    },
+    {
+      "name": "agent",
+      "group": "Agents & Tasks",
+      "help": "List available agents or get info about a specific agent",
+      "aliases": []
+    },
+    {
+      "name": "plan",
+      "group": "Planning & Review",
+      "help": "Enter plan mode – model outputs a plan for approval before acting",
+      "aliases": []
+    },
+    {
+      "name": "ultrareview",
+      "group": "Planning & Review",
+      "help": "Run an exhaustive multi-dimensional code review",
+      "aliases": []
+    },
+    {
+      "name": "skills",
+      "group": "MCP & Integrations",
+      "help": "List the skills available to this session",
+      "aliases": [
+        "skill"
+      ]
+    },
+    {
+      "name": "plugin",
+      "group": "MCP & Integrations",
+      "help": "Manage plugins",
+      "aliases": [
+        "plugins"
+      ]
+    },
+    {
+      "name": "reload-plugins",
+      "group": "MCP & Integrations",
+      "help": "Reload all plugins without restarting",
+      "aliases": []
+    },
+    {
+      "name": "chrome",
+      "group": "MCP & Integrations",
+      "help": "Browser automation via Chrome DevTools Protocol (CDP)",
+      "aliases": []
+    },
+    {
+      "name": "ide",
+      "group": "MCP & Integrations",
+      "help": "Manage IDE integrations and show status",
+      "aliases": []
+    },
+    {
+      "name": "pr-comments",
+      "group": "MCP & Integrations",
+      "help": "Get comments from a GitHub pull request",
+      "aliases": []
+    },
+    {
+      "name": "install-github-app",
+      "group": "MCP & Integrations",
+      "help": "Set up Claurst GitHub Actions for a repository",
+      "aliases": []
+    },
+    {
+      "name": "login",
+      "group": "Authentication",
+      "help": "Authenticate with Anthropic or Codex (multi-account)",
+      "aliases": []
+    },
+    {
+      "name": "logout",
+      "group": "Authentication",
+      "help": "Clear credentials for the active account",
+      "aliases": []
+    },
+    {
+      "name": "accounts",
+      "group": "Authentication",
+      "help": "List stored Anthropic and Codex accounts",
+      "aliases": []
+    },
+    {
+      "name": "switch",
+      "group": "Authentication",
+      "help": "Switch the active account for a provider",
+      "aliases": []
+    },
+    {
+      "name": "refresh",
+      "group": "Authentication",
+      "help": "Clear saved provider auth and model caches",
+      "aliases": []
+    },
+    {
+      "name": "caveman",
+      "group": "Display & Terminal",
+      "help": "Caveman persona — why use many token when few token do trick",
+      "aliases": []
+    },
+    {
+      "name": "rocky",
+      "group": "Display & Terminal",
+      "help": "Rocky persona — Eridian engineer from Project Hail Mary. Good good good.",
+      "aliases": []
+    },
+    {
+      "name": "normal",
+      "group": "Display & Terminal",
+      "help": "Reset the output style / persona to default",
+      "aliases": []
+    },
+    {
+      "name": "mobile",
+      "group": "Display & Terminal",
+      "help": "Set up Claurst on mobile",
+      "aliases": []
+    },
+    {
+      "name": "desktop",
+      "group": "Display & Terminal",
+      "help": "Open the Claurst desktop app",
+      "aliases": []
+    },
+    {
+      "name": "color",
+      "group": "Display & Terminal",
+      "help": "Set or show the prompt bar color for this session",
+      "aliases": []
+    },
+    {
+      "name": "stickers",
+      "group": "Display & Terminal",
+      "help": "View collected stickers",
+      "aliases": []
+    },
+    {
+      "name": "passes",
+      "group": "Display & Terminal",
+      "help": "Share a free week of Claurst with friends",
+      "aliases": []
+    },
+    {
+      "name": "doctor",
+      "group": "Diagnostics & Info",
+      "help": "Check system health and diagnose issues",
+      "aliases": []
+    },
+    {
+      "name": "heapdump",
+      "group": "Diagnostics & Info",
+      "help": "Show process memory and diagnostic information",
+      "aliases": []
+    },
+    {
+      "name": "version",
+      "group": "Diagnostics & Info",
+      "help": "Show version information",
+      "aliases": [
+        "v"
+      ]
+    },
+    {
+      "name": "update",
+      "group": "Diagnostics & Info",
+      "help": "Check for updates and download the latest release",
+      "aliases": [
+        "upgrade"
+      ]
+    },
+    {
+      "name": "release-notes",
+      "group": "Diagnostics & Info",
+      "help": "Show release notes for the current version",
+      "aliases": []
+    },
+    {
+      "name": "export",
+      "group": "Export & Sharing",
+      "help": "Export conversation to markdown or JSON",
+      "aliases": []
+    },
+    {
+      "name": "copy",
+      "group": "Export & Sharing",
+      "help": "Copy the last assistant response to the clipboard",
+      "aliases": []
+    },
+    {
+      "name": "share",
+      "group": "Export & Sharing",
+      "help": "Upload the current session as a secret GitHub gist and return a shareable URL",
+      "aliases": []
+    },
+    {
+      "name": "links",
+      "group": "Export & Sharing",
+      "help": "List URLs in this session and open them in your browser",
+      "aliases": [
+        "link"
+      ]
+    },
+    {
+      "name": "teleport",
+      "group": "Export & Sharing",
+      "help": "Export/import/link session context as a portable bundle",
+      "aliases": []
+    },
+    {
+      "name": "summary",
+      "group": "Advanced & Internal",
+      "help": "Generate a brief summary of the conversation so far",
+      "aliases": []
+    },
+    {
+      "name": "btw",
+      "group": "Advanced & Internal",
+      "help": "Ask a side question without adding it to conversation history",
+      "aliases": []
+    },
+    {
+      "name": "sandbox-toggle",
+      "group": "Advanced & Internal",
+      "help": "Show or change the OS sandbox for Bash commands",
+      "aliases": [
+        "sandbox"
+      ]
+    },
+    {
+      "name": "think-back",
+      "group": "Advanced & Internal",
+      "help": "Show thinking traces from previous responses in this session",
+      "aliases": [
+        "thinkback"
+      ]
+    },
+    {
+      "name": "thinkback-play",
+      "group": "Advanced & Internal",
+      "help": "Replay a thinking trace as an animated walkthrough",
+      "aliases": []
+    },
+    {
+      "name": "remote-control",
+      "group": "Advanced & Internal",
+      "help": "Show or manage the remote control (Bridge) connection",
+      "aliases": [
+        "rc"
+      ]
+    },
+    {
+      "name": "remote-env",
+      "group": "Advanced & Internal",
+      "help": "Show and manage environment variables for remote sessions",
+      "aliases": []
+    },
+    {
+      "name": "web-setup",
+      "group": "Advanced & Internal",
+      "help": "Configure a remote Claurst environment",
+      "aliases": []
+    },
+    {
+      "name": "survey",
+      "group": "Advanced & Internal",
+      "help": "",
+      "aliases": []
+    },
+    {
+      "name": "color-set",
+      "group": "Claurst",
+      "help": "Internal: set prompt color — use /color instead",
+      "aliases": []
+    }
+  ],
+  "cli": [
+    {
+      "name": "auth",
+      "usage": "auth login | status | logout"
+    },
+    {
+      "name": "codex",
+      "usage": "codex login | list | switch | remove | logout"
+    },
+    {
+      "name": "models",
+      "usage": "models [provider] [--json] [--refresh] [--verbose]"
+    },
+    {
+      "name": "accounts",
+      "usage": "accounts"
+    },
+    {
+      "name": "acp",
+      "usage": "acp"
+    },
+    {
+      "name": "upgrade",
+      "usage": "upgrade [--version <version>] [--force]"
+    },
+    {
+      "name": "--help",
+      "usage": "--help"
+    },
+    {
+      "name": "--version",
+      "usage": "--version"
+    },
+    {
+      "name": "agents",
+      "usage": "agents [list|create|edit|delete] [name]"
+    },
+    {
+      "name": "add-dir",
+      "usage": "add-dir <path>"
+    },
+    {
+      "name": "branch",
+      "usage": "branch [create|list|switch] [name|id]"
+    },
+    {
+      "name": "tag",
+      "usage": "tag [list|add|remove|toggle] [tag]"
+    },
+    {
+      "name": "passes",
+      "usage": "passes"
+    },
+    {
+      "name": "ide",
+      "usage": "ide [status|connect|disconnect|open]"
+    },
+    {
+      "name": "pr-comments",
+      "usage": "pr-comments"
+    },
+    {
+      "name": "desktop",
+      "usage": "desktop"
+    },
+    {
+      "name": "mobile",
+      "usage": "mobile [ios|android]"
+    },
+    {
+      "name": "install-github-app",
+      "usage": "install-github-app"
+    },
+    {
+      "name": "remote-setup",
+      "usage": "remote-setup"
+    },
+    {
+      "name": "stickers",
+      "usage": "stickers"
+    },
+    {
+      "name": "ultraplan",
+      "usage": "ultraplan [--effort=medium|high|maximum]"
+    },
+    {
+      "name": "stats",
+      "usage": "stats [summary|sessions|tools|daily|session <id>] \\\n         [--days N] [--top N] [--all-projects] [--json]"
+    }
+  ],
+  "args": [
+    "print",
+    "model",
+    "permission-mode",
+    "resume",
+    "max-turns",
+    "system-prompt",
+    "append-system-prompt",
+    "no-claude-md",
+    "output-format",
+    "json-schema",
+    "verbose",
+    "api-key",
+    "max-tokens",
+    "cwd",
+    "dangerously-skip-permissions",
+    "dump-system-prompt",
+    "mcp-config",
+    "trust-project-mcp",
+    "no-auto-compact",
+    "auto-commits",
+    "add-dir",
+    "input-format",
+    "session-id",
+    "prefill",
+    "effort",
+    "thinking",
+    "continue",
+    "system-prompt-file",
+    "allowed-tools",
+    "disallowed-tools",
+    "betas",
+    "disable-slash-commands",
+    "bare",
+    "workload",
+    "max-budget-usd",
+    "fallback-model",
+    "provider",
+    "api-base",
+    "agent"
+  ]
+}

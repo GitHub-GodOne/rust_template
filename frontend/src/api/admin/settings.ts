@@ -39,6 +39,7 @@ export async function fetchSettings(params?: {
   page?: number;
   page_size?: number;
   keyword?: string;
+  exclude_file_roots?: boolean;
   group_key?: string;
 }) {
   const response = await apiClient.get<

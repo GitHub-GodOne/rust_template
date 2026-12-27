@@ -20,14 +20,21 @@ jobs:
         with:
           node-version: 22
       - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/prepare-claurst
       - name: Build embedded frontends
         run: |
           npm --prefix frontend ci
           npm --prefix frontend run build
           npm --prefix frontend/journal ci
           npm --prefix frontend/journal run build
-      - name: Verify local headless navigation and JPEG stream
+      - name: Install isolated Linux display tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb x11vnc xdotool
+      - name: Verify browser navigation, display isolation and proxy
         shell: bash
         run: |
           unset DISPLAY WAYLAND_DISPLAY
-          cargo test --locked --lib remote_browser -- --include-ignored
+          # Hosted runners do not provide authorized interactive desktop sessions.
+          cargo test --locked --lib remote_browser -- --include-ignored --skip real_window_is_scoped_without_a_debug_port

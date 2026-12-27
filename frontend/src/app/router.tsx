@@ -8,7 +8,6 @@ import { applyAccountLocale, t } from "../i18n";
 import { AdminLayout } from "../layouts/AdminLayout";
 import { LoginPage } from "../pages/auth/LoginPage";
 import { HomePage } from "../pages/home/HomePage";
-import { settingsAccess } from "../pages/system/settings/settingsAccess";
 import { useAuthStore } from "../stores/auth";
 import { reportError } from "../utils/diagnostics";
 
@@ -54,6 +53,9 @@ const ChatMessagesPage = lazy(() =>
   import("../pages/system/chat-messages/ChatMessagesPage").then((m) => ({
     default: m.ChatMessagesPage,
   })),
+);
+const BookmarksPage = lazy(
+  () => import("../pages/system/bookmarks/BookmarksPage"),
 );
 const CommandsPage = lazy(() =>
   import("../pages/system/commands/CommandsPage").then((m) => ({
@@ -395,7 +397,28 @@ function RequirePermission({
   return children;
 }
 
+const PublicSpace = lazy(() => import("../pages/public/PublicSpace"));
+
 export function AppRouter() {
+  const { pathname } = useLocation();
+  if (pathname.startsWith("/public/share/")) {
+    return (
+      <Suspense
+        fallback={
+          <div className="route-loading">
+            <Spin />
+          </div>
+        }
+      >
+        <Routes>
+          <Route
+            path="/public/share/:slug"
+            element={<PublicSpace key={pathname} />}
+          />
+        </Routes>
+      </Suspense>
+    );
+  }
   return (
     <SetupBoundary>
       <Routes>
@@ -532,16 +555,8 @@ export function AppRouter() {
               </RequirePermission>
             }
           />
-          <Route
-            path="system/settings"
-            element={
-              <RequirePermission
-                permission={Object.values(settingsAccess).flat()}
-              >
-                <SettingsPage />
-              </RequirePermission>
-            }
-          />
+          <Route path="system/settings" element={<SettingsPage />} />
+          <Route path="system/bookmarks" element={<BookmarksPage />} />
           <Route path="system/dock" element={<DockSettingsPage />} />
           <Route path="profile" element={<ProfilePage />} />
           <Route
@@ -668,6 +683,14 @@ export function AppRouter() {
             path="system/vnc"
             element={
               <RequirePermission permission="system:vnc:list">
+                {null}
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="system/claurst"
+            element={
+              <RequirePermission permission="system:claurst:list">
                 {null}
               </RequirePermission>
             }

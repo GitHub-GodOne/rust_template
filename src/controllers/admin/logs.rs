@@ -115,6 +115,49 @@ pub async fn list(
     }))
 }
 
+/// Only service-produced events are readable with the matching feature permission.
+/// No HTTP bodies, account information or unrelated audit entries are returned.
+#[utoipa::path(get,path="/api/admin/runtime-history/{module}",tag="admin-logs",security(("bearer_auth"=[])),
+    params(("module"=String,Path,description="ddns 或 rathole"),LogQueryParams),
+    responses((status=200,body=ApiResponse<PageResponse<LogRecord>>)))]
+pub async fn runtime_history(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+    Path(module): Path<String>,
+    Query(params): Query<LogQueryParams>,
+) -> ApiResult<Response> {
+    let permission = match module.as_str() {
+        "ddns" => "system:ddns:view",
+        "rathole" => "system:rathole:list",
+        _ => return Err(ApiError::not_found("未找到运行日志")),
+    };
+    authorize(&ctx, &auth, permission).await?;
+    use operation_logs::Column as C;
+    let page = params.page();
+    let page_size = params.page_size();
+    let query = filtered_query(&params)?
+        .filter(C::Module.eq(module))
+        .filter(C::Action.starts_with("runtime."))
+        .filter(C::Operator.eq("system"))
+        .filter(C::Method.is_null())
+        .filter(C::LogType.eq("operation"))
+        .order_by_desc(C::Id);
+    let total = query.clone().count(&ctx.db).await?;
+    let items = query
+        .paginate(&ctx.db, page_size)
+        .fetch_page(page - 1)
+        .await?
+        .into_iter()
+        .map(LogRecord::from)
+        .collect();
+    Ok(responses::ok(PageResponse {
+        items,
+        page,
+        page_size,
+        total,
+    }))
+}
+
 fn parse_time(value: Option<&str>, field: &str) -> ApiResult<Option<DateTime<FixedOffset>>> {
     value
         .map(str::trim)
@@ -157,6 +200,7 @@ fn filtered_query(params: &LogQueryParams) -> ApiResult<Select<operation_logs::E
             Condition::any()
                 .add(operation_logs::Column::TraceId.eq(keyword))
                 .add(operation_logs::Column::Message.contains(keyword))
+                .add(operation_logs::Column::ErrorMessage.contains(keyword))
                 .add(operation_logs::Column::Module.contains(keyword))
                 .add(operation_logs::Column::Action.contains(keyword))
                 .add(operation_logs::Column::Operator.contains(keyword))

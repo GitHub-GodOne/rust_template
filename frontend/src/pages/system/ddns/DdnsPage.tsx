@@ -30,6 +30,7 @@ import {
 } from "../../../api/admin/ddns";
 import { PageHeader } from "../../../components/admin/PageHeader";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
+import { RuntimeHistory } from "../../../components/admin/RuntimeHistory";
 import { useAuthStore } from "../../../stores/auth";
 import { reportError } from "../../../utils/diagnostics";
 import { isValidManualIpv6 } from "./ipv6";
@@ -101,9 +102,12 @@ export function DdnsPage() {
         breadcrumb={[t("系统管理"), t("IPv6 动态解析")]}
         icon={<WifiOutlined />}
         extra={
-          <Link to="/admin/system/settings?tab=cloudflare&panel=ipv6">
-            {t("解析配置")}
-          </Link>
+          <Space wrap>
+            <RuntimeHistory source="ddns" />
+            <Link to="/admin/system/settings?tab=cloudflare&panel=ipv6">
+              {t("解析配置")}
+            </Link>
+          </Space>
         }
       />
       <Row gutter={[16, 16]}>

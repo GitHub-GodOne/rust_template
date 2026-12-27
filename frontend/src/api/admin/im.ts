@@ -15,7 +15,7 @@ export type ImMember = {
   role: "owner" | "member" | string;
 };
 
-export type ImMessageKind = "text" | "image" | "file" | "system";
+export type ImMessageKind = "claurst" | "text" | "image" | "file" | "system";
 
 export type ImMessage = {
   id: number;
@@ -46,6 +46,8 @@ export type ImConversation = {
 };
 
 export type ImConversationDetail = ImConversation & {
+  claurst_enabled?: boolean;
+  claurst_available?: boolean;
   max_message_chars: number;
   members: ImMember[];
 };
@@ -185,4 +187,15 @@ export async function fetchImFile(messageId: number, download = false) {
     timeout: 0,
   });
   return response.data as Blob;
+}
+
+export async function setImClaurst(id: number, enabled: boolean) {
+  return unwrap(
+    (
+      await apiClient.put<ApiResponse<{ enabled: boolean }>>(
+        `/admin/im/conversations/${id}/claurst`,
+        { enabled },
+      )
+    ).data,
+  );
 }

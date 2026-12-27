@@ -92,3 +92,47 @@ test("template command examples preserve quotes and use only a token variable", 
   assert.match(powershell.command, /Bearer \$env:API_TOKEN/);
   assert.ok(powershell.command.includes("sender''s name"));
 });
+
+const { widthPreference, resizePair } = loadTableHelper("components/admin/tableWidths.ts");
+
+test("column layouts have stable independent server keys per page, table and column set", () => {
+  const id = widthPreference("/users", "list", ["id", "name"]);
+  assert.match(id, /^table_widths_[a-f0-9]{16}$/);
+  assert.equal(id, widthPreference("/users", "list", ["id", "name"]));
+  assert.notEqual(id, widthPreference("/admins", "list", ["id", "name"]));
+  assert.notEqual(id, widthPreference("/users", "detail", ["id", "name"]));
+  assert.notEqual(id, widthPreference("/users", "list", ["id", "email"]));
+});
+
+test("resizing changes adjacent cells, bounds the result and preserves other columns", () => {
+  const original = Object.freeze({ name: 100, value: 140, action: 80 });
+  assert.deepEqual(resizePair(original, "name", "value", 32.3), { name: 132, value: 108, action: 80 });
+  assert.equal(resizePair(original, "name", "value", 120).value, 48);
+  assert.equal(resizePair(original, "name", "value", -200).name, 48);
+  assert.equal(resizePair(original, "action", undefined, 3000).action, 2400);
+});
+
+test("column width cache isolates accounts, retains pending edits and ignores invalid storage", (t) => {
+  const {widthCacheKey, readWidths, cacheWidths} = loadTableHelper("components/admin/tableWidths.ts");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  });
+  const records = new Map();
+  const storage = {getItem: key => records.get(key), setItem: (key, value) => records.set(key, value)};
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  const key = widthCacheKey("alice", "users");
+  const change = {widths: {name: 172, address: 318}, pending: true};
+  cacheWidths(key, change);
+  assert.deepEqual(readWidths(key), change);
+  assert.equal(readWidths(widthCacheKey("bob", "users")), undefined);
+  assert.equal(readWidths(widthCacheKey("alice", "files")), undefined);
+  for (const raw of ["oops", '{"pending":true,"widths":{"name":-1}}', '{"pending":false,"widths":{"__proto__":57}}']) {
+    records.set(key, raw);
+    assert.equal(readWidths(key), undefined);
+  }
+  storage.getItem = storage.setItem = () => {throw Error("private browsing")};
+  assert.equal(readWidths(key), undefined);
+  assert.doesNotThrow(() => cacheWidths(key, change));
+});

@@ -1,4 +1,3 @@
-import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   CheckCircleOutlined,
   CopyOutlined,
@@ -13,6 +12,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Drawer,
+  Grid,
   Input,
   Modal,
   Popconfirm,
@@ -57,6 +57,7 @@ import { CrudPage } from "../../../components/admin/CrudPage";
 import { DataTable } from "../../../components/admin/DataTable";
 import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { useServerPagination } from "../../../components/admin/useServerPagination";
+import { useTableQuery } from "../../../components/admin/useTableQuery";
 import { t } from "../../../i18n";
 import { reportError } from "../../../utils/diagnostics";
 import { formatBytes } from "../uploads/uploadTaskManager";
@@ -108,6 +109,7 @@ function attachmentSourceText(source: string) {
 }
 
 export function ChatMessagesPage() {
+  const mobile = !Grid.useBreakpoint().md;
   const {
     page,
     setPage,
@@ -411,10 +413,11 @@ export function ChatMessagesPage() {
   };
 
   const columns: ColumnsType<ChatMessageRecord> = [
-    { title: "ID", dataIndex: "id", width: 72 },
+    { title: "ID", dataIndex: "id", width: 72, responsive: ["md"] },
     {
       title: t("标题"),
       dataIndex: "title",
+      responsive: ["md"],
       width: 180,
       render: (value: string) => (
         <Typography.Text strong>{value}</Typography.Text>
@@ -423,16 +426,62 @@ export function ChatMessagesPage() {
     {
       title: t("内容"),
       dataIndex: "content",
-      width: 320,
-      render: (value: string) => (
-        <Typography.Text
-          copyable={{ text: value }}
-          ellipsis
-          style={{ maxWidth: 300 }}
-        >
-          {value}
-        </Typography.Text>
-      ),
+      width: mobile ? "min(320px, calc(100vw - 132px))" : 320,
+      render: (value: string, record) =>
+        mobile ? (
+          <div
+            style={{
+              width: "min(292px, calc(100vw - 160px))",
+              maxWidth: "100%",
+              minWidth: 0,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+              <Typography.Text strong ellipsis style={{ flex: 1, minWidth: 0 }}>
+                {record.title}
+              </Typography.Text>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                #{record.id}
+              </Typography.Text>
+            </div>
+            <span
+              className="chat-mobile-preview"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                marginTop: 4,
+              }}
+            >
+              <span
+                style={{
+                  display: "-webkit-box",
+                  WebkitBoxOrient: "vertical",
+                  WebkitLineClamp: 2,
+                  lineHeight: 1.55,
+                  overflow: "hidden",
+                  overflowWrap: "anywhere",
+                  whiteSpace: "normal",
+                  minWidth: 0,
+                }}
+              >
+                {value}
+              </span>
+              <Typography.Text
+                copyable={{ text: value }}
+                style={{ flex: "none" }}
+              />
+            </span>
+          </div>
+        ) : (
+          <Typography.Text
+            copyable={{ text: value }}
+            ellipsis
+            style={{ maxWidth: 300 }}
+          >
+            {value}
+          </Typography.Text>
+        ),
     },
     {
       title: t("状态"),

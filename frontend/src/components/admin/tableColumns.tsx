@@ -38,19 +38,13 @@ export function configureColumns<T extends object>(
   columns: ColumnsType<T>,
   hidden: string[],
   widths: Record<string, number>,
-  resize: (key: string, width: number) => void,
   local: boolean,
 ): ColumnsType<T> {
   return columns.flatMap((column, index): ColumnsType<T> => {
     const key = columnKey(column, index);
     if (hidden.includes(key)) return [];
-    if (
-      "children" in column ||
-      typeof column.title !== "string" ||
-      column.title === t("操作") ||
-      column.key === "actions"
-    )
-      return [column];
+    if ("children" in column) return [column];
+    const action = column.title === t("操作") || column.key === "actions";
     const { dataIndex, title } = column;
     const configured = {
       ...column,
@@ -59,7 +53,7 @@ export function configureColumns<T extends object>(
         .filter(Boolean)
         .join(" "),
     };
-    if (dataIndex !== undefined) {
+    if (dataIndex !== undefined && !action && typeof title === "string") {
       configured.sorter ??= (a, b) =>
         compareValues(readValue(a, dataIndex), readValue(b, dataIndex));
       if (
@@ -92,47 +86,11 @@ export function configureColumns<T extends object>(
       }
     }
     if (widths[key]) configured.width = widths[key];
-    const bounded = (width: number) =>
-      resize(key, Math.max(64, Math.min(1200, width)));
-    configured.title = (
-      <>
-        {title}
-        <button
-          type="button"
-          className="table-column-grip"
-          aria-label={t("调整列宽：{0}", title)}
-          onClick={(event) => event.stopPropagation()}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const handle = event.currentTarget;
-            const start = event.clientX;
-            const width = handle.closest("th")?.offsetWidth ?? 120;
-            handle.setPointerCapture(event.pointerId);
-            handle.onpointermove = (move) => {
-              handle.style.transform = `translateX(${move.clientX - start}px)`;
-            };
-            handle.onpointerup = (end) => {
-              bounded(width + end.clientX - start);
-            };
-            handle.onlostpointercapture = () => {
-              handle.style.transform = "";
-              handle.onpointermove = null;
-              handle.onpointerup = null;
-            };
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
-            event.preventDefault();
-            event.stopPropagation();
-            bounded(
-              (event.currentTarget.closest("th")?.offsetWidth ?? 120) +
-                (event.key === "ArrowRight" ? 16 : -16),
-            );
-          }}
-        />
-      </>
-    );
+    configured.onHeaderCell = (col) => ({
+      ...column.onHeaderCell?.(col),
+      "data-width-key": key,
+      "data-width-title": typeof title === "string" ? title : key,
+    });
     return [configured];
   });
 }

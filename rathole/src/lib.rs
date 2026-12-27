@@ -2,6 +2,7 @@ mod cli;
 mod config;
 mod config_watcher;
 mod constants;
+pub mod events;
 mod helper;
 mod multi_map;
 mod ports;
@@ -117,7 +118,7 @@ pub async fn run(args: Cli, shutdown_rx: broadcast::Receiver<bool>) -> Result<()
                 let (service_update_tx, service_update_rx) = mpsc::channel(1024);
 
                 last_instance = Some((
-                    tokio::spawn(run_instance(
+                    events::spawn(run_instance(
                         *config,
                         args.clone(),
                         shutdown_tx.subscribe(),

@@ -87,6 +87,15 @@ impl Window {
     fn click(&mut self, label: &str) {
         self.wait(|w| w.pos(label).is_some());
         let pos = self.pos(label).unwrap();
+        self.click_at(pos);
+    }
+
+    fn toggle_sidebar(&mut self) {
+        let grip = self.ctx.read_response("information-toggle".into()).unwrap();
+        self.click_at(grip.rect.center());
+    }
+
+    fn click_at(&mut self, pos: Pos2) {
         self.frame(vec![Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             self.frame(vec![Event::PointerButton {
@@ -151,4 +160,34 @@ fn fixed_home_saves_personal_transactions_and_search_fits_its_anchor() {
         w.app.close(0);
         assert!(w.app.active.is_none());
     }
+}
+
+#[test]
+fn sidebar_reopens_for_the_same_account() {
+    let fixture = Fixture::start();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("client.json");
+    std::fs::write(
+        &path,
+        serde_json::json!({"server_url":fixture.address}).to_string(),
+    )
+    .unwrap();
+    let mut first = Window::login(&path);
+    let file = sidebar::path(
+        &first.app.connection.address,
+        first.app.identity.as_ref().unwrap(),
+    )
+    .unwrap();
+    // The fixture is bound to a random local port. Never modify an existing preference.
+    assert!(!file.exists());
+    first.toggle_sidebar();
+    assert!(first.app.information_collapsed);
+    drop(first);
+    let mut next = Window::login(&path);
+    assert!(next.app.information_collapsed);
+    next.toggle_sidebar();
+    assert!(!next.app.information_collapsed);
+    drop(next);
+    assert!(!Window::login(&path).app.information_collapsed);
+    std::fs::remove_file(file).unwrap();
 }

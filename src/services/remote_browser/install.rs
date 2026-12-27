@@ -61,6 +61,36 @@ pub(crate) enum Plan {
     Brew(PathBuf),
 }
 
+pub(crate) fn display_ready() -> bool {
+    #[cfg(target_os = "linux")]
+    return ["/usr/bin/Xvfb", "/usr/bin/x11vnc", "/usr/bin/xdotool"]
+        .iter()
+        .all(|p| Path::new(p).is_file());
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+pub(crate) fn can_install_display() -> bool {
+    !display_ready() && for_mode(true).is_some()
+}
+
+pub(crate) fn for_mode(graphical: bool) -> Option<Plan> {
+    if super::executable().is_none() {
+        return detect();
+    }
+    if !graphical || display_ready() {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    if super::linux::is_root() {
+        let os = std::fs::read_to_string("/etc/os-release").ok()?;
+        return linux_plan(&os, std::env::consts::ARCH, |path| {
+            Path::new(path).is_file()
+        });
+    }
+    None
+}
+
 impl Plan {
     pub(crate) fn name(&self) -> &'static str {
         match self {
@@ -78,7 +108,41 @@ impl Plan {
         }
     }
 
-    pub(crate) fn run(self) -> Result<()> {
+    pub(crate) fn run_for(self, graphical: bool) -> Result<()> {
+        if graphical && !display_ready() {
+            #[cfg(target_os = "linux")]
+            match &self {
+                Self::Apt { .. } => {
+                    run(system(APT).arg("update"), "apt-get update")?;
+                    apt_install(
+                        &["xvfb", "x11vnc", "xdotool"],
+                        "apt-get install xvfb x11vnc xdotool",
+                    )?;
+                }
+                Self::Dnf => run(
+                    system("/usr/bin/dnf").args([
+                        "-y",
+                        "install",
+                        "xorg-x11-server-Xvfb",
+                        "x11vnc",
+                        "xdotool",
+                    ]),
+                    "dnf install xorg-x11-server-Xvfb x11vnc xdotool",
+                )?,
+                Self::Apk => run(
+                    system("/sbin/apk").args(["add", "--no-cache", "xvfb", "x11vnc", "xdotool"]),
+                    "apk add xvfb x11vnc xdotool",
+                )?,
+            }
+            ensure!(display_ready(), "请检查 Xvfb、x11vnc 和 xdotool 安装位置");
+        }
+        if super::executable().is_some() {
+            return Ok(());
+        }
+        self.run()
+    }
+
+    fn run(self) -> Result<()> {
         ensure!(super::configured().is_none(), "请先检查 REMOTE_BROWSER_BIN");
         if super::executable().is_some() {
             return Ok(());

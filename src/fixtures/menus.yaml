@@ -527,3 +527,14 @@
   enabled: true
   created_at: "2023-11-12T12:34:56.789Z"
   updated_at: "2023-11-12T12:34:56.789Z"
+- id: 53
+  parent_id: 43
+  title: Claurst
+  path: /admin/system/claurst
+  icon: code
+  permission_code: system:claurst:list
+  sort_order: 33
+  visible: true
+  enabled: true
+  created_at: "2023-11-12T12:34:56.789Z"
+  updated_at: "2023-11-12T12:34:56.789Z"

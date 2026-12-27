@@ -142,3 +142,44 @@ test("a congested viewer keeps only the newest pending frame and clears on disco
   assert.deepEqual(painted, [1, "clear"]);
   assert.equal(pending.length, 0);
 });
+
+test("network checks use saved server settings and send no page URL or credentials", async () => {
+  const api = browserApi({
+    post: (url, body, options) => {
+      assert.equal(url, "/admin/remote-browser/diagnostics");
+      assert.equal(body, null);
+      assert.ok(options.timeout >= 8000);
+      return { data: { data: { proxied: true, checks: [] } } };
+    },
+  });
+  assert.equal((await api.diagnoseNetwork()).proxied, true);
+});
+
+test("a user's display mode and proxy are saved together", async () => {
+  const draft = {
+    cdp: false,
+    proxy: "socks5://localhost:1080",
+    restore: true,
+    clear_on_disconnect: false,
+  };
+  const api = browserApi({
+    put: (url, body) => {
+      assert.equal(url, "/admin/remote-browser/settings");
+      assert.deepEqual(body, draft);
+      return { data: { data: body } };
+    },
+  });
+  assert.deepEqual(await api.saveBrowserSettings(draft), draft);
+});
+
+test("pinch zoom maps taps to the frame without changing the negotiated screen", () => {
+  const { framePoint, viewport } = viewer();
+  const canvas = {
+    width: 1280, height: 800, clientWidth: 780, clientHeight: 488,
+    parentElement: { clientWidth: 390, clientHeight: 730 },
+    getBoundingClientRect: () => ({ left: -195, top: 100, width: 780, height: 487.5 }),
+  };
+  assert.deepEqual({ ...viewport(canvas) }, { type: "viewport", width: 390, height: 730 });
+  assert.deepEqual({ ...framePoint(canvas, 195, 343.75) }, { x: 640, y: 400 });
+  assert.deepEqual({ ...framePoint(canvas, -500, 900) }, { x: 0, y: 799 });
+});

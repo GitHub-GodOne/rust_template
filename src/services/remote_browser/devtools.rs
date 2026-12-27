@@ -155,7 +155,7 @@ impl DevTools {
     }
 
     // Retain target lifecycle events while waiting for the switch handshake.
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+    pub(super) async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.send(method, params).await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {

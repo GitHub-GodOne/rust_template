@@ -21,8 +21,13 @@ use windows_sys::Win32::{
 
 fn matches_browser(cmd: &[OsString], profile: &OsStr) -> bool {
     cmd.iter().any(|arg| arg == profile)
-        && cmd.iter().any(|arg| arg == "--headless")
-        && cmd.iter().any(|arg| arg == "--remote-debugging-port=0")
+        && (cmd
+            .iter()
+            .any(|arg| arg == "--disable-features=CalculateNativeWinOcclusion")
+            || (cmd
+                .iter()
+                .any(|arg| arg == "--remote-debugging-address=127.0.0.1")
+                && cmd.iter().any(|arg| arg == "--remote-debugging-port=0")))
         && cmd.iter().any(|arg| arg == "--do-not-de-elevate")
         && !cmd
             .iter()
@@ -30,6 +35,7 @@ fn matches_browser(cmd: &[OsString], profile: &OsStr) -> bool {
 }
 
 pub(super) struct Relaunched {
+    pub(super) pid: u32,
     handle: OwnedHandle,
     _tracked: Tracked,
 }
@@ -89,6 +95,7 @@ impl Relaunched {
             }
             let tracked = child_processes::track_relaunched(pid.as_u32(), &handle);
             let browser = Self {
+                pid: pid.as_u32(),
                 handle,
                 _tracked: tracked,
             };
@@ -139,10 +146,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_follows_the_exact_relaunched_headless_browser() {
+    fn only_follows_the_exact_relaunched_browser() {
         let profile = OsStr::new("--user-data-dir=private-one");
         let mut args = vec![
-            OsString::from("--headless"),
+            OsString::from("--remote-debugging-address=127.0.0.1"),
             OsString::from("--remote-debugging-port=0"),
             profile.to_owned(),
             OsString::from("--do-not-de-elevate"),

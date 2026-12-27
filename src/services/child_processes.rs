@@ -59,6 +59,16 @@ pub(crate) fn track_relaunched(pid: u32, handle: &std::os::windows::io::OwnedHan
     register(Some(pid))
 }
 
+/// PTY processes use portable-pty's process handle instead of tokio's Child.
+#[must_use]
+pub(crate) fn track_terminal(child: &dyn portable_pty::Child) -> Tracked {
+    #[cfg(windows)]
+    if let Some(handle) = child.as_raw_handle() {
+        job::assign_handle(handle);
+    }
+    register(child.process_id())
+}
+
 fn register(process_id: Option<u32>) -> Tracked {
     if let (Some(process_id), Ok(mut live)) = (process_id, live().lock()) {
         live.insert(process_id);

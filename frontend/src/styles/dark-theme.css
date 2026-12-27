@@ -753,14 +753,15 @@
 }
 
 :root[data-theme="dark"] .admin-menu-search-trigger {
+	border:none!important;
+	box-shadow:none;
 	color: #bab6b0;
-	border: 1px solid #48433c;
-	background: #25211b;
 }
 
 :root[data-theme="dark"] .admin-menu-search-trigger:hover {
+	border:none!important;
+	box-shadow:none;
 	color: #d4947f !important;
-	border-color: #524c44 !important;
 }
 
 :root[data-theme="dark"] .menu-command-palette .ant-modal-content {
@@ -969,14 +970,6 @@
 	:root[data-theme="dark"] .vnc-mobile-header .ant-btn:disabled {
 		color: #b0ada9;
 	}
-}
-
-:root[data-theme="dark"] .remote-zoom-badge button {
-	background: #1a1a1a;
-}
-
-:root[data-theme="dark"] .remote-zoom-badge button:hover {
-	background: #1a1a1a;
 }
 
 :root[data-theme="dark"] .admin-sidebar-collapse:hover {
@@ -1691,4 +1684,21 @@
 
 :root[data-theme="dark"] .vnc-shortcut-description {
 	color: #f2f2f2;
+}
+
+/* Keep active page names and secondary actions readable on the dark panels. */
+:root[data-theme="dark"] .ant-tabs .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn,
+:root[data-theme="dark"] .ant-btn-link:not(:disabled):not(.ant-btn-dangerous) {
+	color: #ffae89;
+}
+:root[data-theme="dark"] .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous) {
+	background: #a14d2c;
+	color: #fff;
+}
+:root[data-theme="dark"] .ant-btn-primary:not(:disabled):not(.ant-btn-dangerous):hover {
+	background: #b25330;
+}
+:root[data-theme="dark"] .ant-form-item-required + .ant-input::placeholder,
+:root[data-theme="dark"] .ant-form-item:has(.ant-form-item-required) input::placeholder {
+	color: #d4cab4;
 }

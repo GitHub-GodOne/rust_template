@@ -15,18 +15,20 @@ import {
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Spin, Tooltip } from "antd";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { getBrowserStatus } from "../../../api/admin/remoteBrowser";
 import { t } from "../../../i18n";
-import { useShortcut } from "../../../layouts/shortcuts/ShortcutProvider";
+import { WorkspaceHome } from "../../../layouts/WorkspaceHome";
 import { useAuthStore } from "../../../stores/auth";
+import { useRemoteFullscreen } from "../remote-desktop/RemoteFullscreen";
+import { TrackpadCursor } from "../vnc/VncQuickBar";
 import {
   BrowserActions,
   BrowserDialog,
   BrowserTabs,
-  DesktopAccess,
   useWorkspace,
 } from "./BrowserControls";
+import { useBrowserPointer } from "./BrowserPointer";
 import { useBrowserSession } from "./useBrowserSession";
 import { normalizeAddress } from "./viewer";
 import "./browser.css";
@@ -52,6 +54,7 @@ function Tool({
         icon={icon}
         danger={danger}
         disabled={disabled}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={run}
       />
     </Tooltip>
@@ -64,8 +67,8 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
   );
   const session = useBrowserSession(visible, canConnect);
   const { phase, send, keyboard, canvas, notice, history, loading } = session;
-  const [full, setFull] = useState(false);
   const root = useRef<HTMLElement>(null);
+  const pointer = useBrowserPointer(session, visible, root);
   const live = phase === "connected";
   const starting = phase === "connecting";
   useEffect(() => {
@@ -82,22 +85,23 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
       visible && !starting && query.state.data?.installing ? 2500 : false,
   });
   const host = status.data;
-  const workspace = useWorkspace(
-    session,
-    visible,
-    canConnect,
-    !!host?.available,
-  );
-  const desktop = workspace.settings?.cdp === false;
-  const setup = !live && !host?.available && !!host?.install_package;
-  const installing = !live && (host?.installing || (starting && setup));
-  const blocked =
-    !canConnect || desktop || (!live && !host?.available && !setup);
   const refreshInstall = async () => {
     const result = await status.refetch({ throwOnError: true });
     if (!result.data) throw new Error("Missing browser status");
     return result.data;
   };
+  const workspace = useWorkspace(
+    session,
+    visible,
+    canConnect,
+    host,
+    refreshInstall,
+  );
+  const missingDisplay = workspace.needsDisplay;
+  const setup = !live && workspace.installable;
+  const installing = !live && (host?.installing || (starting && setup));
+  const blocked =
+    !canConnect || !workspace.settings || (!live && !workspace.available);
   const platform =
     host?.platform === "windows"
       ? "Windows"
@@ -106,33 +110,7 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
         : host?.platform === "linux"
           ? "Linux"
           : host?.platform;
-  const toggle = () => {
-    if (document.fullscreenElement === root.current) {
-      void document.exitFullscreen();
-      return;
-    }
-    if (full) {
-      setFull(false);
-      return;
-    }
-    if (root.current?.requestFullscreen)
-      void root.current.requestFullscreen().catch(() => setFull(true));
-    else setFull(true);
-  };
-  useShortcut("remoteFullscreen", toggle, visible && live);
-  useEffect(() => {
-    const sync = () =>
-      setFull(!!root.current && document.fullscreenElement === root.current);
-    document.addEventListener("fullscreenchange", sync);
-    return () => document.removeEventListener("fullscreenchange", sync);
-  }, []);
-  useEffect(() => {
-    if ((!live || !visible) && full) {
-      if (document.fullscreenElement === root.current)
-        void document.exitFullscreen();
-      setFull(false);
-    }
-  }, [live, visible, full]);
+  const { full, toggle } = useRemoteFullscreen(visible && live, root);
 
   useEffect(() => {
     if (!visible) return;
@@ -259,48 +237,79 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
     >
       {canConnect && (
         <div className={live ? "rb-strip" : "rb-strip rb-strip-idle"}>
-          {live && <BrowserTabs session={session} />}
+          {live && <WorkspaceHome mobileOnly />}
+          {live && !session.graphical && <BrowserTabs session={session} />}
+          {live && session.graphical && pointer.controls}
+          {live && session.graphical && (
+            <>
+              <Tool
+                name={pointer.open ? t("关闭键盘") : t("键盘")}
+                icon={<EditOutlined />}
+                run={pointer.toggleKeyboard}
+              />
+              <Tool
+                name={full ? t("退出全屏") : t("全屏")}
+                icon={
+                  full ? <FullscreenExitOutlined /> : <FullscreenOutlined />
+                }
+                run={toggle}
+              />
+              <Tool
+                name={t("断开连接")}
+                icon={<DisconnectOutlined />}
+                danger
+                run={() => session.disconnect()}
+              />
+            </>
+          )}
           <BrowserActions workspace={workspace} />
         </div>
       )}
       <BrowserDialog workspace={workspace} container={root.current} />
       {live ? (
-        <div className="rb-tools" role="toolbar" aria-label={t("浏览器工具栏")}>
-          <Tool
-            name={t("后退")}
-            icon={<ArrowLeftOutlined />}
-            disabled={!history.back}
-            run={() => send({ type: "back" })}
-          />
-          <Tool
-            name={t("前进")}
-            icon={<ArrowRightOutlined />}
-            disabled={!history.forward}
-            run={() => send({ type: "forward" })}
-          />
-          <Tool
-            name={loading ? t("停止加载") : t("刷新")}
-            icon={loading ? <CloseOutlined /> : <ReloadOutlined />}
-            run={() => send({ type: loading ? "stop" : "reload" })}
-          />
-          {address}
-          <Tool
-            name={t("键盘")}
-            icon={<EditOutlined />}
-            run={() => keyboard.current?.focus({ preventScroll: true })}
-          />
-          <Tool
-            name={full ? t("退出全屏") : t("全屏")}
-            icon={full ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-            run={toggle}
-          />
-          <Tool
-            name={t("断开连接")}
-            icon={<DisconnectOutlined />}
-            danger
-            run={() => session.disconnect()}
-          />
-        </div>
+        !session.graphical && (
+          <div
+            className="rb-tools"
+            role="toolbar"
+            aria-label={t("浏览器工具栏")}
+          >
+            <Tool
+              name={t("后退")}
+              icon={<ArrowLeftOutlined />}
+              disabled={!history.back}
+              run={() => send({ type: "back" })}
+            />
+            <Tool
+              name={t("前进")}
+              icon={<ArrowRightOutlined />}
+              disabled={!history.forward}
+              run={() => send({ type: "forward" })}
+            />
+            <Tool
+              name={loading ? t("停止加载") : t("刷新")}
+              icon={loading ? <CloseOutlined /> : <ReloadOutlined />}
+              run={() => send({ type: loading ? "stop" : "reload" })}
+            />
+            {address}
+            {pointer.controls}
+            <Tool
+              name={pointer.open ? t("关闭键盘") : t("键盘")}
+              icon={<EditOutlined />}
+              run={pointer.toggleKeyboard}
+            />
+            <Tool
+              name={full ? t("退出全屏") : t("全屏")}
+              icon={full ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+              run={toggle}
+            />
+            <Tool
+              name={t("断开连接")}
+              icon={<DisconnectOutlined />}
+              danger
+              run={() => session.disconnect()}
+            />
+          </div>
+        )
       ) : (
         <div className="rb-start">
           <div className="rb-welcome">
@@ -308,7 +317,8 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
               <GlobalOutlined />
             </div>
             <h1>{t("远程浏览器")}</h1>
-            {status.isLoading ? (
+            {status.isLoading ||
+            (canConnect && !workspace.settings && !status.isError) ? (
               <Spin />
             ) : (
               <div className="rb-server">
@@ -317,16 +327,25 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
                   ? ` · ${host.architecture}`
                   : ""}
                 {host?.browser ? ` · ${host.browser}` : ""}
+                {workspace.settings && (
+                  <span>
+                    {" "}
+                    ·{" "}
+                    {workspace.settings.cdp
+                      ? t("无头 CDP")
+                      : t("普通图形浏览器")}
+                  </span>
+                )}
               </div>
             )}
-            {desktop ? (
-              <DesktopAccess />
-            ) : (
-              !status.isLoading &&
+            {!status.isLoading &&
+              (workspace.settings || !canConnect || status.isError) &&
               (installing ? (
                 <output className="rb-connecting">
                   <Spin size="small" />
-                  {t("正在安装浏览器，可稍后返回此页面")}
+                  {missingDisplay
+                    ? t("正在安装图形组件，请稍候")
+                    : t("正在安装浏览器，可稍后返回此页面")}
                 </output>
               ) : blocked ? (
                 <Alert
@@ -337,13 +356,17 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
                       ? t("当前账号没有使用远程浏览器的权限")
                       : status.isError
                         ? t("加载失败")
-                        : host?.reason === "invalid_path"
+                        : missingDisplay && host?.available
                           ? t(
-                              "指定的 REMOTE_BROWSER_BIN 路径不可用，请检查文件及执行权限。",
+                              "请联系管理员安装图形组件，或在设置中选择无头 CDP。",
                             )
-                          : t(
-                              "请在服务器安装 Chrome、Chromium 或 Edge，也可通过 REMOTE_BROWSER_BIN 指定浏览器路径。",
-                            )
+                          : host?.reason === "invalid_path"
+                            ? t(
+                                "指定的 REMOTE_BROWSER_BIN 路径不可用，请检查文件及执行权限。",
+                              )
+                            : t(
+                                "请在服务器安装 Chrome、Chromium 或 Edge，也可通过 REMOTE_BROWSER_BIN 指定浏览器路径。",
+                              )
                   }
                   action={
                     <Button
@@ -356,12 +379,17 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
                 />
               ) : (
                 address
-              ))
-            )}
+              ))}
             {setup && !installing && canConnect && (
               <>
                 <p>
-                  {t("将在服务器安装")} {host?.install_package}
+                  {t("将在服务器安装")}{" "}
+                  {[
+                    host?.install_package,
+                    missingDisplay && "Xvfb · x11vnc · xdotool",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                 </p>
                 {host?.install_error && (
                   <Alert showIcon type="error" message={host.install_error} />
@@ -398,14 +426,26 @@ export default function RemoteBrowserPage({ visible }: { visible: boolean }) {
           </div>
         </div>
       )}
-      <div className="rb-stage" hidden={!live}>
+      <div
+        ref={pointer.stageRef}
+        className={`rb-stage${pointer.trackpad ? " is-trackpad" : ""}`}
+        hidden={!live}
+      >
+        <div
+          ref={session.display}
+          className="rb-graphical"
+          hidden={!session.nativeDisplay}
+        />
         <canvas
+          hidden={session.nativeDisplay}
           ref={canvas}
           aria-label={t("远程网页")}
           width={1280}
           height={800}
         />
+        <TrackpadCursor ref={pointer.cursorRef} />
         <textarea
+          inputMode="text"
           className="rb-keyboard"
           ref={keyboard}
           tabIndex={-1}

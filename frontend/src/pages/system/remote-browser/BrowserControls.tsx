@@ -1,4 +1,5 @@
 import {
+  ApiOutlined,
   CloseOutlined,
   GlobalOutlined,
   PlusOutlined,
@@ -6,13 +7,14 @@ import {
   SettingOutlined,
 } from "@ant-design/icons";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Button, Modal, Spin, Switch, Tooltip } from "antd";
+import { Button, Input, Modal, Segmented, Spin, Switch, Tooltip } from "antd";
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
 import {
   type BrowserInstance,
   type BrowserSettings,
+  type BrowserStatus,
   closeBrowser,
+  diagnoseNetwork,
   getWorkspace,
   saveBrowserSettings,
 } from "../../../api/admin/remoteBrowser";
@@ -26,10 +28,11 @@ export function useWorkspace(
   session: Session,
   visible: boolean,
   enabled: boolean,
-  available: boolean,
+  host: BrowserStatus | undefined,
+  refreshInstall: () => Promise<BrowserStatus>,
 ) {
   const owner = useAuthStore((state) => state.user?.pid);
-  const [panel, setPanel] = useState<"settings" | "instances">();
+  const [panel, setPanel] = useState<"settings" | "instances" | "network">();
   const workspace = useQuery({
     queryKey: ["browser-workspace", owner],
     queryFn: getWorkspace,
@@ -44,6 +47,14 @@ export function useWorkspace(
   const initialized = useRef(false);
   const key = `remote-browser:last:${owner}`;
   const settings = data?.settings;
+  const needsDisplay =
+    !!settings && !settings.cdp && host?.display_ready === false;
+  const available = !!host?.available && !needsDisplay;
+  const installable =
+    !!host &&
+    !host.installing &&
+    ((!host.available && !!host.install_package) ||
+      (host.available && needsDisplay && host.can_install_display));
   const instances = data?.instances ?? [];
   useEffect(() => {
     if (instance) sessionStorage.setItem(key, instance);
@@ -58,7 +69,6 @@ export function useWorkspace(
       return;
     if (
       phase !== "idle" ||
-      !data.settings.cdp ||
       !data.settings.restore ||
       data.settings.clear_on_disconnect
     ) {
@@ -85,14 +95,18 @@ export function useWorkspace(
     previous.current = phase;
     if (changed && phase !== "connecting" && enabled) void refetch();
   }, [phase, refetch, enabled]);
-  function show(kind: "settings" | "instances") {
+  function show(kind: "settings" | "instances" | "network") {
     setPanel(kind);
     void refetch();
   }
   const save = useMutation({
     mutationFn: saveBrowserSettings,
     onSuccess: async (result) => {
-      if (!result.cdp && phase !== "idle") disconnect();
+      if (
+        (settings?.cdp !== result.cdp || settings?.proxy !== result.proxy) &&
+        phase !== "idle"
+      )
+        disconnect();
       await refetch();
       setPanel(undefined);
     },
@@ -109,7 +123,7 @@ export function useWorkspace(
   const open = (id?: string) => {
     initialized.current = true;
     setPanel(undefined);
-    void connect("", undefined, id);
+    void connect("", installable ? refreshInstall : undefined, id, true);
   };
   return {
     panel,
@@ -120,7 +134,10 @@ export function useWorkspace(
     stop,
     settings,
     instances,
-    available,
+    available: available || installable,
+    installable,
+    needsDisplay,
+    platform: host?.platform,
     active: instance,
     running: instances.filter((r) => r.status !== "saved").length,
   };
@@ -131,6 +148,14 @@ type Workspace = ReturnType<typeof useWorkspace>;
 export function BrowserActions({ workspace: w }: { workspace: Workspace }) {
   return (
     <div className="rb-actions">
+      <Tooltip title={t("网络诊断")}>
+        <Button
+          type="text"
+          aria-label={t("网络诊断")}
+          icon={<ApiOutlined />}
+          onClick={() => w.show("network")}
+        />
+      </Tooltip>
       <Tooltip title={t("浏览器设置")}>
         <Button
           type="text"
@@ -208,23 +233,53 @@ function Settings({
   settings,
 }: { workspace: Workspace; settings: BrowserSettings }) {
   const [draft, set] = useState(settings);
+  const proxy = draft.proxy?.trim() || null;
+  const restart =
+    !!w.running && (settings.cdp !== draft.cdp || settings.proxy !== proxy);
   return (
     <div className="rb-options">
-      <label htmlFor="rb-cdp">
-        <span>
-          {t("使用 CDP 远程浏览器")}
-          <small>
-            {draft.cdp
-              ? t("支持无桌面服务器，网页可能识别到无头浏览器。")
-              : t("保存后停止托管浏览器，通过 VNC 或 RDP 使用桌面浏览器。")}
-          </small>
-        </span>
-        <Switch
-          id="rb-cdp"
-          checked={draft.cdp}
-          onChange={(cdp) => set({ ...draft, cdp })}
+      <section className="rb-mode">
+        <strong>{t("浏览器模式")}</strong>
+        <Segmented
+          block
+          options={[
+            { label: t("普通图形浏览器"), value: "graphical" },
+            { label: t("无头 CDP"), value: "cdp" },
+          ]}
+          value={draft.cdp ? "cdp" : "graphical"}
+          onChange={(mode) => set({ ...draft, cdp: mode === "cdp" })}
         />
-      </label>
+        <small>
+          {draft.cdp
+            ? t("后台运行，仅传输网页内容。")
+            : w.platform === "linux"
+              ? t("在独立虚拟屏幕上使用原生窗口和标签页。")
+              : w.platform === "macos"
+                ? t(
+                    "需要 macOS 14 及以上，授予屏幕录制和辅助功能权限。仅传输浏览器窗口。",
+                  )
+                : t(
+                    "需要已登录的交互式桌面。请保持浏览器窗口打开，不要最小化。",
+                  )}
+        </small>
+      </section>
+      <section className="rb-mode">
+        <strong>{t("独立代理")}</strong>
+        <Input
+          allowClear
+          autoComplete="off"
+          placeholder="http://127.0.0.1:7890"
+          aria-label={t("独立代理")}
+          value={draft.proxy ?? ""}
+          maxLength={320}
+          onChange={(event) =>
+            set({ ...draft, proxy: event.target.value || null })
+          }
+        />
+        <small>
+          {t("留空直连。支持 HTTP、HTTPS、SOCKS5，请勿填写账号和密码。")}
+        </small>
+      </section>
       <label htmlFor="rb-restore">
         <span>
           {t("自动恢复上次浏览器")}
@@ -232,7 +287,7 @@ function Settings({
         </span>
         <Switch
           id="rb-restore"
-          disabled={!draft.cdp || draft.clear_on_disconnect}
+          disabled={draft.clear_on_disconnect}
           checked={draft.restore}
           onChange={(restore) => set({ ...draft, restore })}
         />
@@ -244,21 +299,25 @@ function Settings({
         </span>
         <Switch
           id="rb-clear"
-          disabled={!draft.cdp}
           checked={draft.clear_on_disconnect}
           onChange={(clear) =>
             set({ ...draft, restore: !clear, clear_on_disconnect: clear })
           }
         />
       </label>
+      {restart && (
+        <div className="rb-change">
+          {t("保存将关闭你正在运行的浏览器，断开清除规则仍然生效。")}
+        </div>
+      )}
       <div className="rb-dialog-footer">
         <Button onClick={w.close}>{t("取消")}</Button>
         <Button
           type="primary"
           loading={w.save.isPending}
-          onClick={() => w.save.mutate(draft)}
+          onClick={() => w.save.mutate({ ...draft, proxy })}
         >
-          {t("保存")}
+          {restart ? t("保存并关闭实例") : t("保存")}
         </Button>
       </div>
     </div>
@@ -282,7 +341,7 @@ function stateLabel(row: BrowserInstance) {
 
 function Instances({ workspace: w }: { workspace: Workspace }) {
   const [confirm, set] = useState<string>();
-  const canOpen = w.settings?.cdp && w.available;
+  const canOpen = w.available;
   const finish = (id: string, erase: boolean) =>
     w.stop.mutate({ id, erase }, { onSuccess: () => set(undefined) });
   return (
@@ -296,7 +355,7 @@ function Instances({ workspace: w }: { workspace: Workspace }) {
           icon={<PlusOutlined />}
           onClick={() => w.open()}
         >
-          {t("新建浏览器")}
+          {w.installable ? t("安装并新建") : t("新建浏览器")}
         </Button>
       </div>
       <div className="rb-list">
@@ -377,7 +436,11 @@ export function BrowserDialog({
       zIndex={1300}
       getContainer={container ?? false}
       title={
-        w.panel === "settings" ? t("浏览器设置") : t("管理与完全关闭浏览器")
+        w.panel === "settings"
+          ? t("浏览器设置")
+          : w.panel === "network"
+            ? t("网络诊断")
+            : t("管理与完全关闭浏览器")
       }
       footer={null}
       onCancel={w.close}
@@ -386,6 +449,8 @@ export function BrowserDialog({
         <Spin />
       ) : w.panel === "settings" ? (
         <Settings workspace={w} settings={w.settings} />
+      ) : w.panel === "network" ? (
+        <NetworkPanel settings={w.settings} />
       ) : (
         <Instances workspace={w} />
       )}
@@ -393,25 +458,65 @@ export function BrowserDialog({
   );
 }
 
-export function DesktopAccess() {
-  const vnc = useAuthStore((state) => state.hasPermission("system:vnc:list"));
-  const rdp = useAuthStore((state) => state.hasPermission("system:rdp:list"));
+function NetworkPanel({ settings }: { settings: BrowserSettings }) {
+  const { mutate, isPending, data, isError } = useMutation({
+    mutationFn: diagnoseNetwork,
+    retry: false,
+  });
+  const labels = {
+    http: t("已响应"),
+    dns: t("域名解析失败"),
+    tls: t("TLS 证书异常"),
+    proxy: t("代理连接失败"),
+    timeout: t("连接超时"),
+    connect: t("连接失败"),
+  };
   return (
-    <div>
-      <p>{t("CDP 已关闭。连接远程桌面后，在桌面中打开浏览器。")}</p>
-      <div className="rb-desktop">
-        {vnc && (
-          <Link to="/admin/system/vnc">
-            <Button type="primary">VNC</Button>
-          </Link>
-        )}
-        {rdp && (
-          <Link to="/admin/system/rdp">
-            <Button type="primary">RDP</Button>
-          </Link>
-        )}
-        {!vnc && <span hidden={rdp}>{t("当前账号没有远程桌面权限")}</span>}
+    <div className="rb-network">
+      <div className="rb-network-head">
+        <div>
+          <strong>{settings.proxy ? t("独立代理") : t("服务器直连")}</strong>
+          {settings.proxy && <small>{settings.proxy}</small>}
+        </div>
+        <Button type="primary" loading={isPending} onClick={() => mutate()}>
+          {data ? t("重新检测") : t("开始检测")}
+        </Button>
       </div>
+      <div aria-live="polite">
+        {isPending ? (
+          <div className="rb-testing">
+            <Spin size="small" />
+            {t("正在检测网络")}
+          </div>
+        ) : isError ? (
+          <p>{t("检测失败，请重试")}</p>
+        ) : (
+          data?.checks.map((check) => (
+            <div key={check.host} className="rb-check">
+              <span>{check.host}</span>
+              <strong
+                className={
+                  !check.http_status
+                    ? "rb-bad"
+                    : check.http_status >= 400
+                      ? "rb-warn"
+                      : "rb-ok"
+                }
+              >
+                {check.http_status
+                  ? `HTTP ${check.http_status}`
+                  : labels[check.result]}
+              </strong>
+              <span>{check.elapsed_ms} ms</span>
+            </div>
+          ))
+        )}
+      </div>
+      <small>
+        {t(
+          "使用已保存的网络配置检测 HTTPS 响应，不携带登录信息。收到响应仅代表站点可达。",
+        )}
+      </small>
     </div>
   );
 }

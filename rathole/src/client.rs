@@ -1,5 +1,6 @@
 use crate::config::{ClientConfig, ClientServiceConfig, Config, ServiceType, TransportType};
 use crate::config_watcher::{ClientServiceChange, ConfigChange};
+use crate::events;
 use crate::helper::udp_connect;
 use crate::protocol::Hello::{self, *};
 use crate::protocol::{
@@ -215,8 +216,19 @@ async fn run_data_channel<T: Transport>(args: Arc<RunDataChannelArgs<T>>) -> Res
     // Do the handshake
     let mut conn = do_data_channel_handshake(args.clone()).await?;
 
-    // Forward
-    match read_data_cmd(&mut conn).await? {
+    // The server keeps spare sockets in the pool. A clean EOF before the
+    // first command simply releases an idle socket, not a failed transfer.
+    let command = match read_data_cmd(&mut conn).await {
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof) =>
+        {
+            return Ok(())
+        }
+        result => result?,
+    };
+    match command {
         DataChannelCmd::StartForwardTcp => {
             if args.service.service_type != ServiceType::Tcp {
                 bail!("Expect TCP traffic. Please check the configuration.")
@@ -245,7 +257,8 @@ async fn run_data_channel_for_tcp<T: Transport>(
     let mut local = TcpStream::connect(local_addr)
         .await
         .with_context(|| format!("Failed to connect to {}", local_addr))?;
-    let _ = copy_bidirectional(&mut conn, &mut local).await;
+    events::send("forward", local_addr, None).await;
+    copy_bidirectional(&mut conn, &mut local).await?;
     Ok(())
 }
 
@@ -273,7 +286,7 @@ async fn run_data_channel_for_udp<T: Transport>(
     let (mut rd, mut wr) = io::split(conn);
 
     // Keep sending items from the outbound channel to the server
-    tokio::spawn(async move {
+    events::spawn(async move {
         while let Some(t) = outbound_rx.recv().await {
             trace!("outbound {:?}", t);
             if let Err(e) = t
@@ -312,9 +325,10 @@ async fn run_data_channel_for_udp<T: Transport>(
 
             match udp_connect(local_addr, prefer_ipv6).await {
                 Ok(s) => {
+                    events::send("forward", local_addr, None).await;
                     let (inbound_tx, inbound_rx) = mpsc::channel(UDP_SENDQ_SIZE);
                     m.insert(packet.from, inbound_tx);
-                    tokio::spawn(run_udp_forwarder(
+                    events::spawn(run_udp_forwarder(
                         s,
                         inbound_rx,
                         outbound_tx.clone(),
@@ -323,6 +337,7 @@ async fn run_data_channel_for_udp<T: Transport>(
                     ));
                 }
                 Err(e) => {
+                    events::send("data_error", local_addr, Some(&e)).await;
                     error!("{:#}", e);
                 }
             }
@@ -457,6 +472,12 @@ impl<T: 'static + Transport> ControlChannel<T> {
 
         // Channel ready
         info!("Control channel established");
+        events::send(
+            "connected",
+            &format!("{} → {}", self.service.name, self.remote_addr),
+            None,
+        )
+        .await;
 
         // Socket options for the data channel
         let socket_opts = SocketOpts::from_client_cfg(&self.service);
@@ -476,8 +497,10 @@ impl<T: 'static + Transport> ControlChannel<T> {
                     match val {
                         ControlChannelCmd::CreateDataChannel => {
                             let args = data_ch_args.clone();
-                            tokio::spawn(async move {
+                            events::spawn(async move {
+                                let service=args.service.name.clone();
                                 if let Err(e) = run_data_channel(args).await.with_context(|| "Failed to run the data channel") {
+                                    events::send("data_error",&service,Some(&e)).await;
                                     warn!("{:#}", e);
                                 }
                             }.instrument(Span::current()));
@@ -494,6 +517,7 @@ impl<T: 'static + Transport> ControlChannel<T> {
             }
         }
 
+        events::send("disconnected", &self.service.name, None).await;
         info!("Control channel shutdown");
         Ok(())
     }
@@ -523,7 +547,7 @@ impl ControlChannelHandle {
             heartbeat_timeout,
         };
 
-        tokio::spawn(
+        events::spawn(
             async move {
                 let mut start = Instant::now();
 
@@ -542,6 +566,17 @@ impl ControlChannelHandle {
                     }
 
                     if let Some(duration) = retry_backoff.next_backoff() {
+                        events::send(
+                            "retry",
+                            &format!(
+                                "{} → {} · {:.1}s",
+                                s.service.name,
+                                s.remote_addr,
+                                duration.as_secs_f32()
+                            ),
+                            Some(&err),
+                        )
+                        .await;
                         error!("{:#}. Retry in {:?}...", err, duration);
                         time::sleep(duration).await;
                     } else {

@@ -265,6 +265,30 @@ async fn profile(ctx: &AppContext, id: i32) -> ApiResult<rathole_profiles::Model
         .ok_or_else(|| ApiError::not_found("rathole 配置不存在"))
 }
 
+async fn check_port(
+    ctx: &AppContext,
+    name: &str,
+    config: &str,
+    mode: &str,
+    current: Option<&rathole_profiles::Model>,
+) -> ApiResult<()> {
+    if let Err(err) = manager::check_control_port(config, mode, current).await {
+        let trace = uuid::Uuid::new_v4().to_string();
+        crate::models::admin_logs::runtime(
+            &ctx.db,
+            "rathole",
+            &trace,
+            "bind_failed",
+            "error",
+            &format!("{name} · 服务端控制地址不可用或端口已被占用"),
+            None,
+        )
+        .await;
+        return Err(ApiError::bad_request(err.to_string()));
+    }
+    Ok(())
+}
+
 async fn save(
     ctx: &AppContext,
     id: Option<i32>,
@@ -288,9 +312,14 @@ async fn save(
         None => None,
     };
     if config.enabled && params.activate_at.is_none() {
-        manager::check_control_port(&config.config_toml, &config.mode, current.as_ref())
-            .await
-            .map_err(|err| ApiError::bad_request(err.to_string()))?;
+        check_port(
+            ctx,
+            &config.name,
+            &config.config_toml,
+            &config.mode,
+            current.as_ref(),
+        )
+        .await?;
     }
     let mut active = match current {
         Some(item) => item.into_active_model(),
@@ -372,10 +401,8 @@ pub async fn start(
     if item.config_toml.is_empty() {
         return Err(ApiError::bad_request("配置尚未生效"));
     }
-    manager::check_control_port(&item.config_toml, &item.mode, Some(&item))
-        .await
-        .map_err(|err| ApiError::bad_request(err.to_string()))?;
-    manager::start(id, &item.mode, &item.config_toml)
+    check_port(&ctx, &item.name, &item.config_toml, &item.mode, Some(&item)).await?;
+    manager::start(&ctx.db, &item)
         .await
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     Ok(responses::ok(serde_json::json!({"running": true})))

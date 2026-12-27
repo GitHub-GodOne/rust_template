@@ -1,17 +1,15 @@
-import { useShortcut } from "../../../layouts/shortcuts/ShortcutProvider";
+import { WorkspaceHome } from "../../../layouts/WorkspaceHome";
+import { RemoteFullscreenButton, useRemoteFullscreen } from "../remote-desktop/RemoteFullscreen";
 import { attachViewportTouch } from "../remote-desktop/viewportTouch";
 import { receiveRemoteText } from "../vnc/remoteClipboard";
 import { useRemotePaste } from "../vnc/useRemotePaste";
 import {
   AppstoreOutlined,
-  ArrowLeftOutlined,
   CloseOutlined,
   CompressOutlined,
   DesktopOutlined,
   DisconnectOutlined,
   FontSizeOutlined,
-  FullscreenExitOutlined,
-  FullscreenOutlined,
   LinkOutlined,
   LockOutlined,
   MoreOutlined,
@@ -89,8 +87,10 @@ import {
   withModifiers,
 } from "../vnc/vncInput";
 import { attachGuacamoleInput, guacamoleSurface } from "./guacamolePointer";
-import { RemoteViewport, type ViewportState } from "../remote-desktop/remoteViewport";
-import { ViewportZoomBadge } from "../remote-desktop/ViewportZoomBadge";
+import { RemoteViewport } from "../remote-desktop/remoteViewport";
+import { useLayoutEffect } from "react";
+import { CommandsButton, RemoteCommands } from "../remote-desktop/RemoteCommands";
+import { useRemoteKeyboard } from "../remote-desktop/useRemoteKeyboard";
 
 type SessionStatus = "connecting" | "connected" | "disconnected" | "error";
 
@@ -221,9 +221,12 @@ const Desktop = memo(function Desktop({
   const viewportRef = useRef<RemoteViewport>();
   const trackpadRef = useRef(trackpad);
   trackpadRef.current = trackpad;
-  const [view, setView] = useState<ViewportState>();
-  const surface = useMemo(() => guacamoleSurface(() => clientRef.current), []);
   const { id, ticket, status } = session;
+  useLayoutEffect(() => {
+    if (!active || status !== "connected" || !showLocalPointer)
+      pointerRef.current?.classList.remove("is-visible");
+  },[active,status,showLocalPointer]);
+  const surface = useMemo(() => guacamoleSurface(() => clientRef.current), []);
   const pinchView = useCallback(
     (x: number, y: number, scale: number, deltaX: number, deltaY: number) => {
       viewportRef.current?.zoomAt(x, y, scale);
@@ -277,7 +280,6 @@ const Desktop = memo(function Desktop({
     container.addEventListener("pointerdown", focusKeyboard, true);
     let zoomed = false;
     const viewport = new RemoteViewport(container, display, (state) => {
-      setView(state);
       if (state.zoomed !== zoomed) {
         zoomed = state.zoomed;
         onZoomedChange(id, zoomed);
@@ -442,7 +444,7 @@ const Desktop = memo(function Desktop({
   return (
     <div
       ref={stageRef}
-      data-remote-clipboard={active && status === "connected" ? "rdp:" + id : undefined}
+      data-remote-clipboard={active && status === "connected" ? `rdp:${id}` : undefined}
       className={`vnc-viewer-stage${rightClickArmed ? " is-right-click-armed" : ""}${trackpad ? " is-trackpad" : ""}`}
       style={{ display: active ? "block" : "none" }}
       onPointerDown={updatePointer}
@@ -455,9 +457,6 @@ const Desktop = memo(function Desktop({
     >
       <span ref={pointerRef} className="vnc-local-pointer" aria-hidden="true" />
       <TrackpadCursor ref={trackpadCursorRef} />
-      {status === "connected" && view?.zoomed ? (
-        <ViewportZoomBadge scale={view.scale} onFit={() => viewportRef.current?.fit()} />
-      ) : null}
       <div
         ref={host}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: The remote desktop receives keyboard input.
@@ -524,9 +523,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   const [loginOpen, setLoginOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
-  const [viewerExpanded, setViewerExpanded] = useState(false);
-  const toggleFullscreen = () => setViewerExpanded(current => !current);
-  useShortcut("remoteFullscreen", toggleFullscreen, visible);
+  const fullscreen = useRemoteFullscreen(visible);
   const [editing, setEditing] = useState<RdpTarget | null>();
   const [busy, setBusy] = useState(false);
   const [manualLogin, setManualLogin] = useState(false);
@@ -546,6 +543,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   );
   const [zoomedSessions, setZoomedSessions] = useState<string[]>([]);
   const viewports = useRef(new Map<string, RemoteViewport>());
+  const [commandsOpen, setCommandsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const [rightClickArmed, setRightClickArmed] = useState(false);
@@ -611,28 +609,12 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   // Hides the admin chrome (header, dock) that would cover the remote screen.
   useEffect(() => {
     if (!visible) {
+      setCommandsOpen(false);
       return;
     }
     document.body.classList.add("vnc-viewer-open");
     return () => document.body.classList.remove("vnc-viewer-open");
   }, [visible]);
-
-  useEffect(() => {
-    if (!visible || !viewerExpanded) {
-      return;
-    }
-    document.body.classList.add("vnc-viewer-expanded");
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setViewerExpanded(false);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.body.classList.remove("vnc-viewer-expanded");
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [visible, viewerExpanded]);
 
   useEffect(() => {
     const list = targets.data;
@@ -797,7 +779,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   };
 
   const handleClipboard = useCallback((id: string, text: string) => {
-    receiveRemoteText("rdp:" + id, text);
+    receiveRemoteText(`rdp:${id}`, text);
     setRemoteClipboards((old) => ({ ...old, [id]: text }));
   }, []);
 
@@ -885,7 +867,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   };
 
   useRemotePaste({
-    session: visible && activeSession?.status === "connected" ? "rdp:" + activeSession.id : null,
+    session: visible && activeSession?.status === "connected" ? `rdp:${activeSession.id}` : null,
     write: pasteToRemote,
     strokes: sendStrokes,
     release: (key) => activeClient()?.sendKeyEvent(0, key.keysym),
@@ -901,11 +883,10 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
     return true;
   };
 
-  const openMobileKeyboard = () => {
-    if (activeClient()) {
-      mobileKeyboardRef.current?.focus({ preventScroll: true });
-    }
-  };
+  const keyboard = useRemoteKeyboard(
+    workspaceRef, mobileKeyboardRef,
+    visible && activeSession?.status === "connected" ? activeSession.id : undefined,
+  );
 
   const refresh = () => {
     void targets.refetch();
@@ -939,17 +920,10 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
   return (
     <div ref={pageRef} className="vnc-page rdp-page">
       <div ref={workspaceRef} className="vnc-workspace">
-        <div
-          className={`vnc-viewer-shell${viewerExpanded ? " is-expanded" : ""}`}
-        >
+        <div className="vnc-viewer-shell">
           <section className="vnc-viewer-card">
             <div className="vnc-mobile-header">
-              <Button
-                type="text"
-                icon={<ArrowLeftOutlined />}
-                aria-label={t("退出 RDP")}
-                onClick={() => navigate("/admin/dashboard")}
-              />
+              <WorkspaceHome />
               <div className="vnc-mobile-title">
                 <Typography.Text strong>
                   {activeSession?.target.name ?? selectedTarget?.name ?? "RDP"}
@@ -961,6 +935,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
                 </Typography.Text>
               </div>
               <Space size={2}>
+                <RemoteFullscreenButton {...fullscreen} mobile />
                 <Button
                   type="text"
                   icon={<DesktopOutlined />}
@@ -971,9 +946,11 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
                 <Button
                   type="text"
                   icon={<FontSizeOutlined />}
-                  aria-label={t("打开键盘")}
+                  aria-pressed={keyboard.pinned}
+                  onMouseDown={event=>event.preventDefault()}
+                  aria-label={keyboard.pinned?t("关闭键盘"):t("打开键盘")}
                   disabled={!activeConnected}
-                  onClick={openMobileKeyboard}
+                  onClick={keyboard.toggle}
                 />
                 <Button
                   type="text"
@@ -1131,6 +1108,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
                     onClick={() => setClipboardOpen(true)}
                   />
                 </Tooltip>
+                <CommandsButton compact onClick={()=>setCommandsOpen(true)} />
                 <Tooltip title={t("快捷键")}>
                   <Button
                     type="text"
@@ -1171,21 +1149,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
                     onClick={toggleActualSize}
                   />
                 </Tooltip>
-                <Tooltip title={viewerExpanded ? t("退出全屏") : t("全屏显示")}>
-                  <Button
-                    type="text"
-                    size="small"
-                    icon={
-                      viewerExpanded ? (
-                        <FullscreenExitOutlined />
-                      ) : (
-                        <FullscreenOutlined />
-                      )
-                    }
-                    aria-label={viewerExpanded ? t("退出全屏") : t("全屏显示")}
-                    onClick={toggleFullscreen}
-                  />
-                </Tooltip>
+                <RemoteFullscreenButton {...fullscreen} />
                 <Tooltip title={t("断开连接")}>
                   <Button
                     type="text"
@@ -1313,7 +1277,8 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
                   trackpad={trackpad}
                   rightClickArmed={rightClickArmed}
                   latched={latched}
-                  onOpenKeyboard={openMobileKeyboard}
+                  keyboardOpen={keyboard.pinned}
+                  onOpenKeyboard={keyboard.toggle}
                   onToggleTrackpad={toggleTrackpad}
                   onToggleRightClick={() =>
                     setRightClickArmed((current) => !current)
@@ -1362,6 +1327,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
           onStrokes={sendStrokes}
         />
       )}
+      {commandsOpen && visible && <RemoteCommands protocol="rdp" connected={activeConnected} typeText={typeText} onClose={()=>setCommandsOpen(false)} />}
       <VncShortcutsDrawer
         open={shortcutsOpen}
         connected={activeConnected}
@@ -1404,6 +1370,7 @@ export function RdpPage({ visible = true }: { visible?: boolean }) {
             onChange={setSelected}
           />
           <div className="vnc-mobile-control-grid">
+            <CommandsButton onClick={()=>{setMobileControlsOpen(false);setCommandsOpen(true)}}/>
             <PermissionButton
               permission="system:rdp:connect"
               type="primary"

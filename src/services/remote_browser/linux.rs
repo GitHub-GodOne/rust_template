@@ -166,9 +166,12 @@ pub(super) fn provision() -> io::Result<()> {
 
 /// A root-owned parent prevents replacement of the unprivileged profile directory.
 /// Rust's CommandExt::uid also drops the parent's supplementary groups.
-pub(super) fn restrict(cmd: &mut Command, parent: &Path) -> io::Result<PathBuf> {
-    let Identity { uid, gid } = lookup()?.ok_or_else(conflict)?;
-    let home = parent.join("home");
+fn private_directory(
+    parent: &Path,
+    name: &str,
+    Identity { uid, gid }: Identity,
+) -> io::Result<PathBuf> {
+    let home = parent.join(name);
     match fs::DirBuilder::new().mode(0o700).create(&home) {
         Ok(()) => chown(&home, Some(uid), Some(gid))?,
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
@@ -182,15 +185,78 @@ pub(super) fn restrict(cmd: &mut Command, parent: &Path) -> io::Result<PathBuf> 
         Err(err) => return Err(err),
     }
     fs::set_permissions(parent, fs::Permissions::from_mode(0o711))?;
+    Ok(home)
+}
+
+/// Keep the short-lived sockets separate from the long, persistent profile.
+/// Chromium appends its own random directory and SingletonSocket to TMPDIR.
+pub(super) fn configure(
+    cmd: &mut Command,
+    parent: &Path,
+) -> io::Result<(PathBuf, tempfile::TempDir)> {
+    let identity = if is_root() {
+        Some(lookup()?.ok_or_else(conflict)?)
+    } else {
+        None
+    };
+    configure_as(cmd, parent, identity)
+}
+
+fn configure_as(
+    cmd: &mut Command,
+    parent: &Path,
+    identity: Option<Identity>,
+) -> io::Result<(PathBuf, tempfile::TempDir)> {
+    let runtime = tempfile::Builder::new()
+        .prefix("gbr-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")?;
+    let (home, temp) = if let Some(identity) = identity {
+        let home = private_directory(parent, "home", identity)?;
+        let temp = private_directory(runtime.path(), "run", identity)?;
+        restrict(cmd, &home, identity);
+        (home, temp)
+    } else {
+        (parent.to_owned(), runtime.path().to_owned())
+    };
+    cmd.env("TMPDIR", &temp).env("XDG_RUNTIME_DIR", &temp);
+    Ok((home, runtime))
+}
+
+/// Run the display helpers as the same unprivileged user as Chromium.
+pub(super) fn helper(cmd: &mut Command, parent: &Path, tmp: &Path) -> io::Result<PathBuf> {
+    let home = if is_root() {
+        let identity = lookup()?.ok_or_else(conflict)?;
+        let home = private_directory(parent, "home", identity)?;
+        restrict(cmd, &home, identity);
+        home
+    } else {
+        cmd.env_clear()
+            .env("PATH", PATH)
+            .env("HOME", parent)
+            .current_dir(parent);
+        parent.to_owned()
+    };
+    cmd.env("TMPDIR", tmp).env("XDG_RUNTIME_DIR", tmp);
+    Ok(home)
+}
+
+pub(super) fn share_authority(file: &fs::File) -> io::Result<()> {
+    if is_root() {
+        let Identity { uid, gid } = lookup()?.ok_or_else(conflict)?;
+        std::os::unix::fs::fchown(file, Some(uid), Some(gid))?;
+    }
+    Ok(())
+}
+
+fn restrict(cmd: &mut Command, home: &Path, Identity { uid, gid }: Identity) {
     cmd.env_clear()
         .env("PATH", PATH)
         .env("LANG", "C.UTF-8")
-        .env("HOME", &home)
+        .env("HOME", home)
         .env("USER", USER)
         .env("LOGNAME", USER)
-        .env("XDG_RUNTIME_DIR", &home)
-        .env("TMPDIR", &home)
-        .current_dir(&home)
+        .current_dir(home)
         .gid(gid)
         .uid(uid);
     // SAFETY: only async-signal-safe identity checks run between fork and exec.
@@ -208,12 +274,53 @@ pub(super) fn restrict(cmd: &mut Command, parent: &Path) -> io::Result<PathBuf> 
             Ok(())
         });
     }
-    Ok(home)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chrome_sockets_fit_and_runtime_cleanup_preserves_profile() -> io::Result<()> {
+        use std::os::unix::net::UnixListener;
+
+        let profile = tempfile::tempdir_in("/tmp")?;
+        let id = "33333333-3333-3333-3333-333333333333";
+        let parent = profile
+            .path()
+            .join("gpt-images/remote-browser")
+            .join(id)
+            .join(id);
+        fs::create_dir_all(&parent)?;
+        let mut cmd = Command::new("/bin/true");
+        // SAFETY: these calls only query this test process's identity.
+        let identity = unsafe {
+            Identity {
+                uid: libc::geteuid(),
+                gid: libc::getegid(),
+            }
+        };
+        let (home, runtime) = configure_as(&mut cmd, &parent, Some(identity))?;
+        assert_eq!(parent.join("home"), home);
+        let tmp = cmd
+            .get_envs()
+            .find(|(key, _)| *key == "TMPDIR")
+            .and_then(|(_, value)| value)
+            .map(PathBuf::from)
+            .unwrap();
+        let socket = ".com.google.Chrome.123456/SingletonSocket";
+        fs::create_dir(home.join(".com.google.Chrome.123456"))?;
+        let old = UnixListener::bind(home.join(socket)).unwrap_err();
+        assert_eq!(old.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::metadata(&tmp)?.permissions().mode() & 0o777, 0o700);
+        fs::create_dir(tmp.join(".com.google.Chrome.123456"))?;
+        let listener = UnixListener::bind(tmp.join(socket))?;
+        drop(listener);
+        drop(runtime);
+        assert!(!tmp.exists());
+        assert!(home.is_dir());
+        Ok(())
+    }
 
     #[test]
     fn reject_colliding_privileged_or_login_accounts() {

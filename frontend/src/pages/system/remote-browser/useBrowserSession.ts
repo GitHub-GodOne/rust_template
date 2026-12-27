@@ -14,7 +14,7 @@ type Status =
   | { type: "instance"; id: string }
   | { type: "tabs"; active: string; tabs: RemoteTab[] }
   | { type: "location"; url: string; back: boolean; forward: boolean }
-  | { type: "ready" }
+  | { type: "ready" | "graphical" | "window" }
   | { type: "loading"; active: boolean }
   | { type: "notice" | "end"; code: string; reference?: string };
 
@@ -36,6 +36,12 @@ function describe(code: string) {
       return t("长时间未操作，已断开连接");
     case "revoked":
       return t("连接已被关闭或登录已失效");
+    case "native_window":
+      return t(
+        "无法采集浏览器窗口，请检查桌面登录状态、最小化状态及录屏和辅助功能权限",
+      );
+    case "display":
+      return t("虚拟屏幕启动失败，请检查 Xvfb、x11vnc 和 xdotool");
     case "launch":
       return t("无法启动浏览器，请检查可执行文件和临时目录权限");
     case "exited":
@@ -56,6 +62,11 @@ function describe(code: string) {
 export function useBrowserSession(visible: boolean, canConnect: boolean) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
+  const display = useRef<HTMLDivElement>(null);
+  const graphicalPeer =
+    useRef<ReturnType<typeof import("./graphical").attachDisplay>>();
+  const [windowDisplay, setWindowDisplay] = useState(false);
+  const [nativeDisplay, setNativeDisplay] = useState(false);
   const socket = useRef<WebSocket>();
   const painter = useRef<ReturnType<typeof framePainter>>();
   const generation = useRef(0);
@@ -82,6 +93,10 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
     window.clearTimeout(timer.current);
     const ws = socket.current;
     socket.current = undefined;
+    graphicalPeer.current?.release();
+    graphicalPeer.current = undefined;
+    setNativeDisplay(false);
+    setWindowDisplay(false);
     ws?.close();
     painter.current?.dispose();
     painter.current = undefined;
@@ -124,7 +139,7 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
   useEffect(() => {
     const display = canvas.current;
     const field = keyboard.current;
-    if (phase !== "connected" || !field || !display) return;
+    if (phase !== "connected" || nativeDisplay || !field || !display) return;
     const detach = bindViewer(display, field, send);
     let timer: number;
     const resize = () => {
@@ -144,7 +159,7 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
       window.clearTimeout(timer);
       timer = window.setTimeout(resize, 120);
     });
-    observer.observe(display);
+    observer.observe(display.parentElement ?? display);
     document.addEventListener("visibilitychange", update);
     update();
     return () => {
@@ -153,13 +168,14 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [phase, visible, send]);
+  }, [phase, visible, send, nativeDisplay]);
 
   const connect = useCallback(
     async (
       target: string,
       refreshInstall?: () => Promise<BrowserStatus>,
       instanceId?: string,
+      startEmpty = false,
     ) => {
       if (!canConnect) return;
       reset();
@@ -181,7 +197,11 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
             status = await refreshInstall();
           }
           if (current !== generation.current) return;
-          if (!status.available || !target) {
+          if (
+            !status.available ||
+            status.install_error ||
+            (!target && !startEmpty)
+          ) {
             setPhase("idle");
             return;
           }
@@ -193,12 +213,12 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
         painter.current = framePainter(canvas.current);
         timer.current = window.setTimeout(
           () => disconnect(describe("startup_timeout")),
-          30000,
+          42000,
         );
         ws.onclose = () => {
           if (socket.current === ws) disconnect(describe("closed"));
         };
-        ws.onmessage = (event) => {
+        const handleControl = (event: MessageEvent) => {
           if (socket.current !== ws) return;
           if (event.data instanceof Blob) {
             painter.current?.show(event.data);
@@ -206,6 +226,49 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
           }
           const msg = JSON.parse(event.data) as Status;
           switch (msg.type) {
+            case "graphical": {
+              setNativeDisplay(true);
+              painter.current?.dispose();
+              painter.current = undefined;
+              // noVNC consumes binary frames. End notices remain JSON.
+              ws.addEventListener(
+                "message",
+                (frame) => {
+                  if (typeof frame.data === "string") {
+                    frame.stopImmediatePropagation();
+                    handleControl(frame);
+                  }
+                },
+                { capture: true },
+              );
+              void import("./graphical")
+                .then(({ attachDisplay }) => {
+                  if (
+                    socket.current !== ws ||
+                    !display.current ||
+                    !keyboard.current
+                  )
+                    return;
+                  graphicalPeer.current = attachDisplay(
+                    display.current,
+                    keyboard.current,
+                    ws,
+                    target,
+                    () => {
+                      if (socket.current !== ws) return;
+                      window.clearTimeout(timer.current);
+                      setPhase("connected");
+                    },
+                    () => {
+                      if (socket.current === ws) disconnect(describe("closed"));
+                    },
+                  );
+                })
+                .catch(() => {
+                  if (socket.current === ws) disconnect(describe("display"));
+                });
+              break;
+            }
             case "instance":
               setInstance(msg.id);
               break;
@@ -228,7 +291,9 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
               }
               break;
             }
+            case "window":
             case "ready": {
+              setWindowDisplay(msg.type === "window");
               window.clearTimeout(timer.current);
               setPhase("connected");
               const size = canvas.current && viewport(canvas.current);
@@ -256,6 +321,7 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
               break;
           }
         };
+        ws.onmessage = handleControl;
       } catch {
         // The API client handles authorization and password confirmation errors.
         if (current === generation.current) {
@@ -278,6 +344,10 @@ export function useBrowserSession(visible: boolean, canConnect: boolean) {
   }
   return {
     tabs,
+    display,
+    nativeDisplay,
+    graphicalPeer,
+    graphical: nativeDisplay || windowDisplay,
     instance,
     activeTab,
     connect,

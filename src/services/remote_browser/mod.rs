@@ -1,11 +1,18 @@
 //! Private Chromium instances outlive individual viewers.
+pub(crate) mod reading;
 mod devtools;
+#[cfg(target_os = "linux")]
+mod display;
 mod input;
 pub(crate) mod install;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(windows, target_os = "macos"))]
+mod native;
 mod process;
 pub(crate) mod profiles;
+#[cfg(target_os = "linux")]
+mod startup;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -316,6 +323,10 @@ async fn stream(
 /// leave the browser service. Protocol errors can contain URL or input data.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Failure {
+    #[cfg(any(windows, target_os = "macos"))]
+    NativeWindow,
+    #[cfg(target_os = "linux")]
+    Display,
     Launch,
     Exited(Option<i32>),
     Timeout,
@@ -326,6 +337,10 @@ pub(crate) enum Failure {
 impl Failure {
     pub(crate) fn code(self) -> &'static str {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Display => "display",
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::NativeWindow => "native_window",
             Self::Launch => "launch",
             Self::Exited(_) => "exited",
             Self::Timeout => "startup_timeout",
@@ -338,6 +353,12 @@ impl Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            #[cfg(target_os = "linux")]
+            Self::Display => f.write_str("图形显示服务不可用，请检查 Xvfb、x11vnc 和 xdotool"),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::NativeWindow => {
+                f.write_str("无法捕获浏览器窗口，请检查交互式桌面、最小化状态和应用授权")
+            }
             Self::Launch => f.write_str("无法启动浏览器进程"),
             Self::Exited(Some(code)) => write!(f, "浏览器在启动期间退出，退出码 {code}"),
             Self::Exited(None) => f.write_str("浏览器在启动期间被终止"),
@@ -362,19 +383,80 @@ pub(crate) fn diagnostic(error: &anyhow::Error) -> (Failure, String) {
         || failure.to_string(),
         |code| format!("{failure}，系统错误码 {code}"),
     );
+    #[cfg(target_os = "linux")]
+    if let Some(details) = error.downcast_ref::<startup::ExitDetails>() {
+        return (failure, format!("{reason}{details}"));
+    }
     (failure, reason)
 }
 
 pub(crate) struct Runtime {
     browser: process::Browser,
+    #[cfg(target_os = "linux")]
+    display: Option<display::Display>,
+    #[cfg(any(windows, target_os = "macos"))]
+    window: Option<native::Window>,
+    #[cfg(any(windows, target_os = "macos"))]
+    fresh_window: bool,
     endpoint: String,
     active: Option<String>,
 }
 
 impl Runtime {
-    pub(crate) async fn start(path: &Path, profile: Option<&Path>, restore: bool) -> Result<Self> {
-        let mut browser =
-            process::Browser::start(path, profile, restore).context(Failure::Launch)?;
+    pub(crate) async fn start(
+        path: &Path,
+        profile: &Path,
+        restore: bool,
+        cdp: bool,
+        proxy: Option<&str>,
+    ) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let display = if cdp {
+            None
+        } else {
+            Some(
+                display::Display::start(profile)
+                    .await
+                    .context(Failure::Display)?,
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let x11 = display.as_ref().map(display::Display::environment);
+        #[cfg(not(target_os = "linux"))]
+        let x11 = None;
+        let mut browser = process::Browser::start(path, Some(profile), restore, cdp, proxy, x11)
+            .context(Failure::Launch)?;
+        #[cfg(target_os = "linux")]
+        if let Some(screen) = display {
+            if let Err(err) = screen.wait_for_window(&mut browser).await {
+                browser.request_close();
+                browser.finish().await;
+                screen.finish().await;
+                return Err(err);
+            }
+            return Ok(Self {
+                browser,
+                display: Some(screen),
+                endpoint: String::new(),
+                active: None,
+            });
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if !cdp {
+            return match native::Window::wait(&mut browser).await {
+                Ok(window) => Ok(Self {
+                    browser,
+                    window: Some(window),
+                    fresh_window: !restore,
+                    endpoint: String::new(),
+                    active: None,
+                }),
+                Err(err) => {
+                    browser.finish().await;
+                    Err(err.context(Failure::NativeWindow))
+                }
+            };
+        }
         let endpoint = timeout(Duration::from_secs(20), browser.endpoint())
             .await
             .context(Failure::Timeout)
@@ -382,6 +464,12 @@ impl Runtime {
         match endpoint {
             Ok(endpoint) => Ok(Self {
                 browser,
+                #[cfg(target_os = "linux")]
+                display: None,
+                #[cfg(any(windows, target_os = "macos"))]
+                window: None,
+                #[cfg(any(windows, target_os = "macos"))]
+                fresh_window: false,
                 endpoint,
                 active: None,
             }),
@@ -399,6 +487,21 @@ impl Runtime {
         activity: impl Fn(),
     ) -> Result<()> {
         self.browser.check_startup().await?;
+        #[cfg(target_os = "linux")]
+        if let Some(screen) = &mut self.display {
+            return screen
+                .attach(client, &mut self.browser, activity)
+                .await
+                .context(Failure::Display);
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(window) = &mut self.window {
+            let fresh = std::mem::take(&mut self.fresh_window);
+            return window
+                .attach(client, &mut self.browser, activity, fresh)
+                .await
+                .context(Failure::NativeWindow);
+        }
         let mut cdp = timeout(
             Duration::from_secs(12),
             DevTools::resume(&self.endpoint, self.active.as_deref()),
@@ -414,10 +517,31 @@ impl Runtime {
     }
 
     pub(crate) async fn alive(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.display.as_mut().is_some_and(|s| !s.alive()) {
+            return false;
+        }
         self.browser.check_startup().await.is_ok()
     }
 
     pub(crate) async fn finish(self) {
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(window) = self.window {
+            let mut browser = self.browser;
+            if browser.check_startup().await.is_ok() {
+                window.close();
+            }
+            browser.finish().await;
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(screen) = self.display {
+            let mut browser = self.browser;
+            browser.request_close();
+            browser.finish().await;
+            screen.finish().await;
+            return;
+        }
         let _ = timeout(
             Duration::from_secs(2),
             devtools::close_browser(&self.endpoint),

@@ -17,8 +17,14 @@ import {
   message,
 } from "antd";
 import { forwardRef, useState, useSyncExternalStore } from "react";
-import { clipboardEnabled, pasteIntoRemote, setClipboardEnabled, subscribeClipboard, type SendClipboard } from "./remoteClipboard";
 import { t } from "../../../i18n";
+import {
+  type SendClipboard,
+  clipboardEnabled,
+  pasteIntoRemote,
+  setClipboardEnabled,
+  subscribeClipboard,
+} from "./remoteClipboard";
 import {
   KEYS,
   type KeyStroke,
@@ -48,6 +54,7 @@ type QuickBarProps = {
   trackpad: boolean;
   rightClickArmed: boolean;
   latched: readonly ModifierName[];
+  keyboardOpen: boolean;
   onOpenKeyboard: () => void;
   onToggleTrackpad: () => void;
   onToggleRightClick: () => void;
@@ -115,6 +122,7 @@ export function VncQuickBar({
   trackpad,
   rightClickArmed,
   latched,
+  keyboardOpen,
   onOpenKeyboard,
   onToggleTrackpad,
   onToggleRightClick,
@@ -142,12 +150,13 @@ export function VncQuickBar({
       // Keep focus (and the phone keyboard) where it is while tapping keys.
       onMouseDown={(event) => event.preventDefault()}
     >
-      <Tooltip title={t("打开键盘")}>
+      <Tooltip title={keyboardOpen ? t("关闭键盘") : t("打开键盘")}>
         <Button
           type="text"
           className="vnc-quickbar-keyboard"
           icon={<FontSizeOutlined />}
-          aria-label={t("打开键盘")}
+          aria-pressed={keyboardOpen}
+          aria-label={keyboardOpen ? t("关闭键盘") : t("打开键盘")}
           disabled={!connected}
           onClick={onOpenKeyboard}
         />
@@ -427,7 +436,11 @@ export function RemoteClipboardDrawer({
     >
       <section className="vnc-shortcut-group">
         <Space className="vnc-shortcut-group">
-          <Switch checked={sharing} onChange={setClipboardEnabled} aria-label={t("共享文本剪贴板")} />
+          <Switch
+            checked={sharing}
+            onChange={setClipboardEnabled}
+            aria-label={t("共享文本剪贴板")}
+          />
           <span>{t("共享文本剪贴板")}</span>
         </Space>
         <h4>{t("发送到远程电脑")}</h4>

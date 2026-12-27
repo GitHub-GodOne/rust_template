@@ -4,19 +4,25 @@ declare module "@novnc/novnc" {
   export default class RFB extends EventTarget {
     constructor(
       target: HTMLElement,
-      url: string,
+      url: string | WebSocket,
       options?: { credentials?: Credentials },
     );
     scaleViewport: boolean;
     resizeSession: boolean;
     protected readonly _screen: HTMLDivElement;
     protected readonly _canvas: HTMLCanvasElement;
-    protected readonly _display: { width: number; height: number; scale: number };
+    protected readonly _display: {
+      width: number;
+      height: number;
+      scale: number;
+    };
     protected _updateScale(): void;
     protected _handleGesture(event: RfbGesture): void;
     protected _requestRemoteResize(): void;
     protected _screenSize(): { w: number; h: number };
     protected _resize(width: number, height: number): void;
+    protected readonly _cursor: { _canvas: HTMLCanvasElement };
+    focusOnClick: boolean;
     showDotCursor: boolean;
     viewOnly: boolean;
     background: string;

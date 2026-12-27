@@ -50,6 +50,8 @@ const KIND_GROUP: &str = "group";
 const ROLE_OWNER: &str = "owner";
 const ROLE_MEMBER: &str = "member";
 const MESSAGE_TEXT: &str = "text";
+const MESSAGE_BOT: &str = "claurst";
+use super::claurst::robot;
 const MESSAGE_IMAGE: &str = "image";
 const MESSAGE_FILE: &str = "file";
 const MESSAGE_SYSTEM: &str = "system";
@@ -119,6 +121,10 @@ pub struct ConversationRecord {
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
 pub struct ConversationDetailRecord {
     pub max_message_chars: usize,
+    #[serde(default)]
+    pub claurst_enabled: bool,
+    #[serde(default)]
+    pub claurst_available: bool,
     #[serde(flatten)]
     pub conversation: ConversationRecord,
     pub members: Vec<MemberRecord>,
@@ -286,10 +292,14 @@ fn message_record(
         id: message.id,
         conversation_id: message.conversation_id,
         sender_id: message.sender_id,
-        sender_name: message
-            .sender_id
-            .and_then(|id| people.get(&id))
-            .map(display_name),
+        sender_name: if message.kind == MESSAGE_BOT {
+            Some("Claurst".into())
+        } else {
+            message
+                .sender_id
+                .and_then(|id| people.get(&id))
+                .map(display_name)
+        },
         kind: message.kind,
         content: message.content,
         file_name: message.file_name,
@@ -384,6 +394,8 @@ async fn detail(
         .collect();
     Ok(ConversationDetailRecord {
         max_message_chars: im_limit(&ctx.db).await?,
+        claurst_enabled: conversation.claurst_enabled,
+        claurst_available: conversation.kind == KIND_GROUP && robot::enabled(ctx).await?,
         conversation: record,
         members,
     })
@@ -426,13 +438,13 @@ impl NewMessage {
 async fn post_message(
     ctx: &AppContext,
     conversation: &im_conversations::Model,
-    sender: &users::Model,
+    sender: Option<&users::Model>,
     new: NewMessage,
 ) -> ApiResult<MessageRecord> {
     let txn = ctx.db.begin().await?;
     let message = im_messages::ActiveModel {
         conversation_id: Set(conversation.id),
-        sender_id: Set(Some(sender.id)),
+        sender_id: Set(sender.map(|user| user.id)),
         kind: Set(new.kind.to_string()),
         content: Set(new.content),
         file_name: Set(new.file_name),
@@ -446,18 +458,22 @@ async fn post_message(
     let mut active = conversation.clone().into_active_model();
     active.last_message_at = Set(Some(message.created_at));
     active.update(&txn).await?;
-    im_members::Entity::update_many()
-        .col_expr(
-            im_members::Column::LastReadMessageId,
-            sea_orm::sea_query::Expr::value(message.id),
-        )
-        .filter(im_members::Column::ConversationId.eq(conversation.id))
-        .filter(im_members::Column::UserId.eq(sender.id))
-        .exec(&txn)
-        .await?;
+    if let Some(sender) = sender {
+        im_members::Entity::update_many()
+            .col_expr(
+                im_members::Column::LastReadMessageId,
+                sea_orm::sea_query::Expr::value(message.id),
+            )
+            .filter(im_members::Column::ConversationId.eq(conversation.id))
+            .filter(im_members::Column::UserId.eq(sender.id))
+            .exec(&txn)
+            .await?;
+    }
     txn.commit().await?;
     let members = member_rows(ctx, conversation.id).await?;
-    let people = HashMap::from([(sender.id, sender.clone())]);
+    let people = sender
+        .map(|u| HashMap::from([(u.id, u.clone())]))
+        .unwrap_or_default();
     let record = message_record(message, &people);
     for member in &members {
         realtime::publish(
@@ -467,7 +483,7 @@ async fn post_message(
                 "type": "message",
                 "conversation_id": conversation.id,
                 "message": record,
-                "mine": member.user_id == sender.id,
+                "mine": sender.is_some_and(|user|user.id == member.user_id),
             }),
         );
     }
@@ -492,7 +508,7 @@ async fn post_event(
     post_message(
         ctx,
         conversation,
-        actor,
+        Some(actor),
         NewMessage::text(MESSAGE_SYSTEM, content.to_string()),
     )
     .await
@@ -1029,10 +1045,20 @@ pub async fn send_text(
     let record = post_message(
         &ctx,
         &conversation,
-        &me,
+        Some(&me),
         NewMessage::text(MESSAGE_TEXT, content.to_string()),
     )
     .await?;
+    if conversation.kind == KIND_GROUP && conversation.claurst_enabled {
+        if let Some(prompt) = robot::mention(content) {
+            let prompt = prompt.to_owned();
+            tokio::spawn(async move {
+                if let Err(error) = respond(&ctx, id, me.id, &prompt).await {
+                    tracing::warn!(group = id, ?error, "Could not deliver Claurst reply");
+                }
+            });
+        }
+    }
     Ok(responses::ok(record))
 }
 
@@ -1088,7 +1114,7 @@ pub async fn send_file(
     let record = post_message(
         &ctx,
         &conversation,
-        &me,
+        Some(&me),
         NewMessage {
             kind,
             content: String::new(),
@@ -1201,4 +1227,63 @@ pub async fn mark_read(
         notify_changed([me.id], id);
     }
     Ok(responses::empty())
+}
+
+async fn respond(ctx: &AppContext, id: i32, user: i32, prompt: &str) -> ApiResult<()> {
+    let Some(mut answer) = robot::reply(ctx, id, user, prompt).await? else {
+        return Ok(());
+    };
+    // Do not deliver a late reply to a dissolved group or after removal.
+    let Ok((conversation, _)) = group_membership(ctx, id, user).await else {
+        return Ok(());
+    };
+    if !conversation.claurst_enabled || !robot::enabled(ctx).await? {
+        return Ok(());
+    }
+    let limit = im_limit(&ctx.db).await?;
+    if answer.chars().count() > limit {
+        answer = answer.chars().take(limit.saturating_sub(1)).collect();
+        answer.push('…');
+    }
+    post_message(
+        ctx,
+        &conversation,
+        None,
+        NewMessage::text(MESSAGE_BOT, answer),
+    )
+    .await?;
+    Ok(())
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct BotParams {
+    enabled: bool,
+}
+
+/// 群主或群内超级管理员可添加及移除 Claurst。仅处理群内主动 @Claurst 的文字。
+#[utoipa::path(put,path="/api/admin/im/conversations/{id}/claurst",tag="admin-im",security(("bearer_auth"=[])),
+params(("id"=i32,Path)), request_body=BotParams,responses((status=200,description="群机器人开关")))]
+pub async fn configure_bot(
+    auth: auth::JWT,
+    State(ctx): State<AppContext>,
+    Path(id): Path<i32>,
+    Json(params): Json<BotParams>,
+) -> ApiResult<Response> {
+    let me = authorize(&ctx, &auth, PERMISSION).await?;
+    let (conversation, member) = group_membership(&ctx, id, me.id).await?;
+    if member.role != ROLE_OWNER && !rbac::is_super_admin(&ctx.db, me.id).await? {
+        return Err(ApiError::forbidden(
+            "只有群主或群内超级管理员可以管理机器人",
+        ));
+    }
+    if params.enabled && !robot::enabled(&ctx).await? {
+        return Err(ApiError::bad_request(
+            "请管理员先在系统设置中启用 Claurst 群机器人",
+        ));
+    }
+    let mut active = conversation.into_active_model();
+    active.claurst_enabled = Set(params.enabled);
+    active.update(&ctx.db).await?;
+    notify_changed(member_rows(&ctx, id).await?.iter().map(|m| m.user_id), id);
+    Ok(responses::ok(serde_json::json!({"enabled":params.enabled})))
 }

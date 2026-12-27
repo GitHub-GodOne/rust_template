@@ -486,11 +486,22 @@ fn put_local_files(
     part_paths: &[PathBuf],
 ) -> ApiResult<()> {
     let path = local_path(bucket, object_key)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|_| ApiError::internal("failed to prepare upload storage"))?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let root = local_root(bucket)?;
+    if root.exists() {
+        ensure_within_local_root(
+            bucket,
+            parent.ancestors().find(|p| p.exists()).unwrap_or(parent),
+        )?;
     }
-    let mut file = fs::File::create(path)
+    fs::create_dir_all(parent)
+        .map_err(|_| ApiError::internal("failed to prepare upload storage"))?;
+    ensure_within_local_root(bucket, parent)?;
+    // Never replace a managed or untracked file with the same display name.
+    let mut file = tempfile::NamedTempFile::new_in(parent)
         .map_err(|_| ApiError::internal("failed to prepare upload storage"))?;
     for part_path in part_paths {
         let mut part = fs::File::open(part_path)
@@ -498,6 +509,13 @@ fn put_local_files(
         std::io::copy(&mut part, &mut file)
             .map_err(|_| ApiError::internal("failed to save uploaded file"))?;
     }
+    file.persist_noclobber(&path).map_err(|error| {
+        if error.error.kind() == io::ErrorKind::AlreadyExists {
+            ApiError::bad_request("目标位置已存在同名文件")
+        } else {
+            ApiError::internal("failed to save uploaded file")
+        }
+    })?;
     Ok(())
 }
 

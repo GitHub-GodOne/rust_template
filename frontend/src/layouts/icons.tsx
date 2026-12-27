@@ -3,6 +3,7 @@ import { type ComponentType, createElement } from "react";
 import { t } from "../i18n";
 
 const menuIconLabels: Record<string, string> = {
+  star: t("收藏 StarOutlined"),
   home: t("首页 HomeOutlined"),
   dashboard: t("仪表盘 DashboardOutlined"),
   setting: t("系统 SettingOutlined"),

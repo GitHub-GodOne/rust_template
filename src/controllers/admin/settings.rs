@@ -24,6 +24,8 @@ pub struct SettingQueryParams {
     pub page_size: Option<u64>,
     pub keyword: Option<String>,
     pub group_key: Option<String>,
+    /// 管理端通用设置列表排除已迁往存储配置的根目录。默认保留 API 的原有行为。
+    pub exclude_file_roots: Option<bool>,
 }
 
 impl SettingQueryParams {
@@ -96,6 +98,10 @@ pub async fn list(
         .order_by_asc(system_settings::Column::SortOrder)
         .order_by_asc(system_settings::Column::Id);
 
+    if params.exclude_file_roots == Some(true) {
+        query =
+            query.filter(system_settings::Column::Key.ne(super::file_manager::ROOTS_SETTING_KEY));
+    }
     if let Some(keyword) = params.keyword.as_deref().filter(|value| !value.is_empty()) {
         query = query.filter(
             Condition::any()
@@ -327,6 +333,9 @@ fn validate_setting(
     value: &str,
     client: &ClientInfo,
 ) -> ApiResult<()> {
+    if key == super::file_manager::ROOTS_SETTING_KEY {
+        super::file_manager::validate_roots(value)?;
+    }
     crate::services::cloudflare_ddns::validate_setting(key, value)?;
     security_settings::validate_setting(
         key,

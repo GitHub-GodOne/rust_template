@@ -24,6 +24,7 @@ default-run = "gpt_images-cli"
 loco-rs = { version = "0.16" }
 
 [dependencies]
+flate2 = "1"
 tempfile = "3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls","postgres","chrono","derive"] }
@@ -66,6 +67,7 @@ hex = { version = "0.4" }
 base64 = { version = "0.22" }
 ring = { version = "0.17" }
 utoipa = { version = "5", features = ["chrono", "uuid"] }
+scraper = "0.21"
 reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "multipart", "rustls-tls", "socks"] }
 object_store = { version = "0.11", features = ["aws"] }
 sysinfo = { version = "0.33" }
@@ -94,6 +96,10 @@ rathole = { path = "rathole", default-features = false, features = [
   "websocket-rustls",
   "hot-reload",
 ] }
+
+[build-dependencies]
+flate2 = "1"
+cc = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -19,8 +19,16 @@ const BACKUP_SOURCE: &str = "backup_source";
 const ALLOWED_KEYS: &[&str] = &[
     ui_preferences::LANGUAGE_KEY,
     "dock",
+    super::bookmarks::KEY,
     "keyboard_shortcuts",
+    "mobile_header",
+    "desktop_header",
+    "mobile_fullscreen",
+    "claurst_model",
+    "claurst_options",
     "ssh_commands",
+    "vnc_commands",
+    "rdp_commands",
     home_transactions::KEY,
     BACKUP_SOURCE,
 ];
@@ -41,8 +49,13 @@ pub struct SavePreferenceParams {
     pub value: serde_json::Value,
 }
 
+fn is_table_layout(key: &str) -> bool {
+    key.strip_prefix("table_widths_")
+        .is_some_and(|id| id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
 fn ensure_key(key: &str) -> ApiResult<()> {
-    if ALLOWED_KEYS.contains(&key) {
+    if ALLOWED_KEYS.contains(&key) || is_table_layout(key) {
         Ok(())
     } else {
         Err(ApiError::bad_request("unsupported preference key"))
@@ -107,8 +120,96 @@ pub async fn save(
     }
     let value = serde_json::to_string(&params.value)
         .map_err(|_| ApiError::bad_request("invalid preference value"))?;
-    if value.len() > MAX_VALUE_BYTES {
+    let max_bytes = if key == super::bookmarks::KEY {
+        super::bookmarks::validate(&params.value)?;
+        1024 * 1024
+    } else {
+        MAX_VALUE_BYTES
+    };
+    if value.len() > max_bytes {
         return Err(ApiError::bad_request("preference value is too large"));
+    }
+    if is_table_layout(&key)
+        && !params.value.as_object().is_some_and(|widths| {
+            widths.len() <= 256
+                && widths.iter().all(|(name, value)| {
+                    !name.is_empty()
+                        && name.len() <= 512
+                        && !matches!(name.as_str(), "__proto__" | "constructor" | "prototype")
+                        && value.as_u64().is_some_and(|n| (48..=2400).contains(&n))
+                })
+        })
+    {
+        return Err(ApiError::bad_request("invalid table column widths"));
+    }
+    if key == "mobile_fullscreen"
+        && !params.value.as_object().is_some_and(|options| {
+            options.iter().all(|(path, value)| {
+                path.starts_with("/admin/") && path.len() <= 200 && value.is_boolean()
+            })
+        })
+    {
+        return Err(ApiError::bad_request("invalid fullscreen preferences"));
+    }
+    if key == "claurst_model"
+        && !params.value.as_object().is_some_and(|options| {
+            options.iter().all(|(k, v)| {
+                matches!(k.as_str(), "model" | "provider" | "connection")
+                    && v.as_str()
+                        .is_some_and(|s| s.len() <= 2048 && !s.chars().any(char::is_control))
+            })
+        })
+    {
+        return Err(ApiError::bad_request("invalid model preference"));
+    }
+    if key == "claurst_options"
+        && !params.value.as_object().is_some_and(|options| {
+            options.iter().all(|(k, v)| {
+                matches!(
+                    k.as_str(),
+                    "max-turns"
+                        | "max-tokens"
+                        | "thinking"
+                        | "max-budget-usd"
+                        | "fallback-model"
+                        | "agent"
+                        | "system-prompt"
+                        | "append-system-prompt"
+                        | "system-prompt-file"
+                        | "prefill"
+                        | "json-schema"
+                        | "mcp-config"
+                        | "add-dir"
+                        | "allowed-tools"
+                        | "disallowed-tools"
+                        | "betas"
+                        | "workload"
+                        | "verbose"
+                        | "no-claude-md"
+                        | "no-auto-compact"
+                        | "auto-commits"
+                        | "trust-project-mcp"
+                        | "disable-slash-commands"
+                        | "bare"
+                ) && (v.is_number()
+                    || v.is_boolean()
+                    || v.as_str().is_some_and(|s| !s.contains('\0')))
+            })
+        })
+    {
+        return Err(ApiError::bad_request("invalid Claurst preferences"));
+    }
+    if matches!(key.as_str(), "mobile_header" | "desktop_header")
+        && !params.value.as_object().is_some_and(|options| {
+            options.iter().all(|(key, value)| {
+                matches!(
+                    key.as_str(),
+                    "search" | "history" | "notifications" | "theme" | "language"
+                ) && value.is_boolean()
+            })
+        })
+    {
+        return Err(ApiError::bad_request("invalid mobile header settings"));
     }
     if key == "keyboard_shortcuts" {
         let valid = params.value["enabled"].is_boolean()
@@ -194,4 +295,22 @@ pub fn routes() -> Routes {
     Routes::new()
         .prefix("/api/user/preferences")
         .add("/{key}", axum::routing::get(get).put(save).delete(reset))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_table_layout;
+
+    #[test]
+    fn table_preferences_have_a_bounded_key_namespace() {
+        assert!(is_table_layout("table_widths_aabbccddeeff0000"));
+        for key in [
+            "table_widths_",
+            "table_widths_123",
+            "table_widths_aabbccddeeff0000a",
+            "table_widths_123456789abcdef/",
+        ] {
+            assert!(!is_table_layout(key));
+        }
+    }
 }

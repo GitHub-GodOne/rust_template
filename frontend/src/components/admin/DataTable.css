@@ -6,24 +6,51 @@
 .table-view-actions .ant-btn {
 	color: var(--ant-color-text-secondary, #64748b);
 }
+.professional-data-table
+	th.exportable-column:not(.ant-table-cell-fix-left):not(
+		.ant-table-cell-fix-right
+	) {
+	position: relative;
+}
+.professional-data-table th[data-width-key] {
+	overflow: visible;
+}
+.professional-data-table th[data-width-key]::before {
+	display: none;
+}
 .table-column-grip {
 	position: absolute;
-	z-index: 2;
-	inset-block: 0;
-	inset-inline-end: -3px;
-	width: 8px;
-	background: transparent;
-	cursor: col-resize;
+	inset: 0 -6px 0 auto;
+	width: 12px;
+	z-index: 5;
+	background: none;
 	border: 0;
 	padding: 0;
+	cursor: col-resize;
 	touch-action: none;
+	user-select: none;
 }
-.table-column-grip:hover,
-.table-column-grip:focus-visible {
-	background: rgba(94, 125, 181, 0.28);
+.table-column-grip::after {
+	content: "";
+	position: absolute;
+	top: 18%;
+	bottom: 18%;
+	left: calc(50% - 1px);
+	width: 1px;
+	background: color-mix(in srgb, currentColor 23%, transparent);
 }
-.professional-data-table th.exportable-column {
-	position: relative;
+.table-column-grip:is(:hover, :focus-visible, .dragging)::after {
+	top: 0;
+	bottom: 0;
+	width: 2px;
+	background: var(--ant-color-primary, #448be2);
+}
+.professional-data-table th:has(> .table-column-grip.dragging) {
+	z-index: 12;
+	overflow: visible;
+}
+.professional-data-table table[style*="fixed"] td {
+	overflow-wrap: anywhere;
 }
 .data-table-shell[aria-busy="true"] {
 	cursor: progress;
@@ -50,9 +77,9 @@
 }
 
 .table-export-staging {
-  position: fixed;
-  inset-inline-start: -100000px;
-  top: 0;
-  pointer-events: none;
-  contain: layout paint;
+	position: fixed;
+	inset-inline-start: -100000px;
+	top: 0;
+	pointer-events: none;
+	contain: layout paint;
 }

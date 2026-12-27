@@ -266,36 +266,6 @@ body.dock-reserve.dock-pos-bottom .vnc-workspace {
 	);
 }
 
-/* Full-screen viewer and phones: nothing may cover the remote screen. */
-body.vnc-viewer-expanded .admin-dock,
-body.vnc-viewer-expanded .admin-dock-hotzone,
-body.vnc-viewer-expanded .admin-dock-reveal {
-	display: none !important;
-}
-
-/* Full-screen viewer: lift it out of the layout's stacking context. */
-body.vnc-viewer-expanded .admin-main-layout,
-body.vnc-viewer-expanded .admin-content-shell {
-	z-index: auto;
-}
-
-body.vnc-viewer-expanded .admin-content {
-	transform: none;
-	animation: none;
-}
-
-.vnc-workspace .vnc-viewer-shell.is-expanded {
-	position: fixed;
-	inset: 0;
-	z-index: 1200;
-	height: 100dvh;
-}
-
-.vnc-workspace .vnc-viewer-shell.is-expanded .vnc-viewer-card {
-	border: 0;
-	border-radius: 0;
-}
-
 @keyframes vnc-dot-pulse {
 	50% {
 		opacity: 0.35;
@@ -303,13 +273,6 @@ body.vnc-viewer-expanded .admin-content {
 }
 
 @media (max-width: 768px), (hover: none) and (pointer: coarse) {
-	.vnc-workspace .vnc-viewer-shell.is-expanded {
-		position: static;
-		height: 100%;
-	}
-
-	body.vnc-viewer-open .admin-header,
-	body.vnc-viewer-open .admin-tabs-bar,
 	body.vnc-viewer-open .admin-dock,
 	body.vnc-viewer-open .admin-dock-hotzone,
 	body.vnc-viewer-open .admin-dock-reveal {

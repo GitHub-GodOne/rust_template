@@ -58,8 +58,10 @@ import { ChatSettingsPanel } from "./ChatSettingsPanel";
 import { DatabaseSourcesPanel } from "./DatabaseSourcesPanel";
 import { DdnsSettingsPanel } from "./DdnsSettingsPanel";
 import { PrimaryDatabasePanel } from "./PrimaryDatabasePanel";
+import { ClaurstSettingsPanel } from "./ClaurstSettingsPanel";
 import { ProjectConfigPanel } from "./ProjectConfigPanel";
 import { VisibilityPanel } from "./VisibilityPanel";
+import { MobileFullscreenPanel } from "./MobileFullscreenPanel";
 import { settingsAccess } from "./settingsAccess";
 
 type IpAccessForm = {
@@ -198,8 +200,9 @@ export function SettingsPage() {
     s.roles.some((role) => role.code === "super_admin"),
   );
   const permitted = (key: string) =>
+    key === "mobile" ||
     settingsAccess[key].some(hasPermission) &&
-    (!["visibility", "project"].includes(key) || isSuper) &&
+    (!["visibility", "project", "claurst"].includes(key) || isSuper) &&
     (key !== "primary" || hasPermission("system:database:manage"));
   const requested = params.get("tab") ?? "settings";
   const activeTab =
@@ -267,6 +270,7 @@ export function SettingsPage() {
       page: settingPage,
       page_size: settingPageSize,
       keyword: settingKeyword || undefined,
+      exclude_file_roots: true,
     },
     { enabled: activeTab === "settings" },
   );
@@ -586,6 +590,16 @@ export function SettingsPage() {
             key: "project",
             label: t("项目配置"),
             children: <ProjectConfigPanel />,
+          },
+          {
+            key: "mobile",
+            label: t("手机端全屏"),
+            children: <MobileFullscreenPanel />,
+          },
+          {
+            key: "claurst",
+            label: "Claurst",
+            children: <ClaurstSettingsPanel />,
           },
           {
             key: "chat",

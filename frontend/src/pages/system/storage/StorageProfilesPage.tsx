@@ -1,3 +1,4 @@
+import { FileRootsPanel } from "./FileRootsPanel";
 import { useTableQuery } from "../../../components/admin/useTableQuery";
 import {
   CheckCircleOutlined,
@@ -45,6 +46,8 @@ import { PermissionButton } from "../../../components/admin/PermissionButton";
 import { StatusTag } from "../../../components/admin/StatusTag";
 import { useServerPagination } from "../../../components/admin/useServerPagination";
 import { t } from "../../../i18n";
+import { useSearchParams } from "react-router-dom";
+import { PublicSpacesPanel } from "./PublicSpacesPanel";
 import { useAuthStore } from "../../../stores/auth";
 
 const providerOptions = [
@@ -69,6 +72,9 @@ export function StorageProfilesPage() {
   const [bucketOpen, setBucketOpen] = useState(false);
   const [profileForm] = Form.useForm<SaveStorageProfileParams>();
   const [bucketForm] = Form.useForm<SaveStorageBucketParams>();
+  const [search, setSearch] = useSearchParams();
+  const canShare = useAuthStore((s) => s.roles.some(role => role.code === "super_admin"));
+  const canSeeRoots = useAuthStore((s)=>s.hasPermission("system:setting:list"));
   const currentTenant = useAuthStore((state) => state.tenant);
   const effectiveDataScope = useAuthStore((state) => state.effectiveDataScope);
   const queryClient = useQueryClient();
@@ -401,10 +407,12 @@ export function StorageProfilesPage() {
     <CrudPage
       title={t("存储配置")}
       subtitle={t("统一配置本地存储、Cloudflare R2 和 S3 兼容资源桶")}
-      breadcrumb={[t("系统管理"), t("存储配置")]}
+      breadcrumb={[t("存储管理"), t("存储配置")]}
       icon={<CloudServerOutlined />}
     >
       <Tabs
+        activeKey={search.get("tab") ?? "profiles"}
+        onChange={(key) => setSearch({tab: key}, {replace:true})}
         items={[
           {
             key: "profiles",
@@ -494,6 +502,8 @@ export function StorageProfilesPage() {
               </Space>
             ),
           },
+          ...(canShare ? [{key:"public", label:t("公共访问"), children:<PublicSpacesPanel/>}] : []),
+          ...(canSeeRoots ? [{ key: "roots", label: t("文件管理根目录"), children: <FileRootsPanel /> }] : []),
         ]}
       />
       <Modal

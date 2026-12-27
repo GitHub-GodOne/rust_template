@@ -1,29 +1,17 @@
-import { reportError } from "../utils/diagnostics";
 import {
   BranchesOutlined,
   FontSizeOutlined,
+  HomeOutlined,
   LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  SearchOutlined,
   SettingOutlined,
   UserOutlined,
   ZoomInOutlined,
   ZoomOutOutlined,
 } from "@ant-design/icons";
-import {
-  Avatar,
-  Button,
-  Dropdown,
-  Layout,
-  Space,
-  Tooltip,
-  Typography,
-  message,
-} from "antd";
+import { Button, Layout, Space, Tooltip, Typography, message } from "antd";
 import type { MenuProps } from "antd";
-import { diagnostics } from "../utils/diagnostics";
-import { HistoryOutlined } from "@ant-design/icons";
 import { Fragment, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { current, logout, switchCurrentDepartment } from "../api/auth";
@@ -32,23 +20,28 @@ import {
   mergeMenuItems,
   standalonePageTitle,
 } from "../app/menu";
-import { LanguageSwitch } from "../components/LanguageSwitch";
 import { t } from "../i18n";
 import { useAuthStore } from "../stores/auth";
 import { useUiStore } from "../stores/ui";
-import { NotificationBell } from "./NotificationBell";
-import { RemoteAudioIndicator } from "./RemoteAudioIndicator";
-import { ThemeSwitch } from "./ThemeSwitch";
-import { useOpenShortcutSettings, useShortcut } from "./shortcuts/ShortcutProvider";
+import { reportError } from "../utils/diagnostics";
+import { HeaderActions } from "./HeaderActions";
 import { findMenuTrail, menuLabel } from "./menuTrail";
+import {
+  useOpenShortcutSettings,
+  useShortcut,
+} from "./shortcuts/ShortcutProvider";
 
 const { Header } = Layout;
 
 export function HeaderBar({
+  mobile,
+  openTabs,
   collapsed,
   onToggle,
   onOpenMenuSearch,
 }: {
+  mobile: boolean;
+  openTabs: () => void;
   collapsed: boolean;
   onToggle: () => void;
   onOpenMenuSearch: () => void;
@@ -69,6 +62,7 @@ export function HeaderBar({
   useShortcut("zoomReset", resetZoom);
   const [switchingDepartment, setSwitchingDepartment] = useState(false);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
 
   const showDepartmentSwitch =
     Boolean(tenant?.departments_enabled) && departments.length > 1;
@@ -96,7 +90,7 @@ export function HeaderBar({
       });
       message.success(t("当前部门已切换"));
     } catch (error) {
-      reportError(t("部门切换失败"),error);
+      reportError(t("部门切换失败"), error);
     } finally {
       setSwitchingDepartment(false);
     }
@@ -193,42 +187,28 @@ export function HeaderBar({
             onClick={onToggle}
           />
         </Tooltip>
+        {pathname !== "/admin/dashboard" && (
+          <button
+            type="button"
+            className="admin-mobile-home"
+            aria-label={t("返回首页")}
+            title={t("返回首页")}
+            onClick={() => navigate("/admin/dashboard")}
+          >
+            <HomeOutlined />
+          </button>
+        )}
         <PageTrail />
       </Space>
-      <Space size={12} className="admin-header-actions">
-        <Tooltip title={t("搜索菜单")}>
-          <Button
-            type="text"
-            className="admin-icon-button admin-menu-search-trigger"
-            aria-label={t("搜索菜单")}
-            icon={<SearchOutlined />}
-            onClick={onOpenMenuSearch}
-          />
-        </Tooltip>
-        <Tooltip title={t("错误记录")}><Button type="text" className="admin-icon-button" aria-label={t("错误记录")} icon={<HistoryOutlined />} onClick={diagnostics.history} /></Tooltip>
-        <RemoteAudioIndicator />
-        <NotificationBell />
-        <ThemeSwitch />
-        <LanguageSwitch accountId={user?.pid} />
-        <Dropdown
-          menu={{ items: menuItems }}
-          placement="bottomRight"
-          trigger={["click"]}
-        >
-          <Button
-            type="text"
-            className="admin-user-button"
-            aria-label={t("账户菜单")}
-          >
-            <Space>
-              <Avatar size={30} icon={<UserOutlined />} />
-              <span className="admin-user-name">
-                {user?.name ?? t("管理员")}
-              </span>
-            </Space>
-          </Button>
-        </Dropdown>
-      </Space>
+      <HeaderActions
+        key={user?.pid}
+        mobile={mobile}
+        openTabs={openTabs}
+        accountId={user?.pid}
+        name={user?.name}
+        menuItems={menuItems}
+        search={onOpenMenuSearch}
+      />
     </Header>
   );
 }

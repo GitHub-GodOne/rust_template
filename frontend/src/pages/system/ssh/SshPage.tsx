@@ -1,6 +1,7 @@
+import { WorkspaceHome } from "../../../layouts/WorkspaceHome";
+import { RemoteFullscreenButton, useRemoteFullscreen } from "../remote-desktop/RemoteFullscreen";
 import {
   AppstoreOutlined,
-  ArrowLeftOutlined,
   ClearOutlined,
   CloseOutlined,
   CodeOutlined,
@@ -52,7 +53,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate } from "react-router-dom";
 import {
   type SshFileRecord,
   buildSshSessionWebSocketUrl,
@@ -424,7 +424,7 @@ function loadInitialTerminalState(): InitialTerminalState {
 }
 
 export function SshPage({ visible = true }: { visible?: boolean }) {
-  const navigate = useNavigate();
+  const fullscreen = useRemoteFullscreen(visible);
   const pageRef = useRef<HTMLDivElement | null>(null);
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const runtimeMapRef = useRef(new Map<string, SessionRuntime>());
@@ -1711,12 +1711,7 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
       <div ref={workspaceRef} className="ssh-workspace">
         <Card className="ssh-terminal-card">
           <div className="ssh-mobile-terminal-header">
-            <Button
-              type="text"
-              icon={<ArrowLeftOutlined />}
-              aria-label={t("退出终端")}
-              onClick={() => navigate("/admin/dashboard")}
-            />
+            <WorkspaceHome />
             <div className="ssh-mobile-terminal-title">
               <Typography.Text strong>
                 {activeSession?.title || selectedTarget?.name || t("SSH 终端")}
@@ -1728,6 +1723,7 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
               </Typography.Text>
             </div>
             <Space size={2}>
+              <RemoteFullscreenButton {...fullscreen} mobile />
               <Tooltip title={t("复制选中内容；未选择时复制全部终端内容")}>
                 <Button
                   type="text"
@@ -1918,6 +1914,7 @@ export function SshPage({ visible = true }: { visible?: boolean }) {
                     onClick={() => openRename(activeSession)}
                   />
                 </Tooltip>
+                <RemoteFullscreenButton {...fullscreen} />
                 <Tooltip title={t("刷新目标")}>
                   <Button
                     type="text"

@@ -1329,3 +1329,17 @@
   description: 使用服务器的网络访问网页并操作独立浏览器
   created_at: "2023-11-12T12:34:56.789Z"
   updated_at: "2023-11-12T12:34:56.789Z"
+- id: 191
+  name: 查看Claurst
+  code: system:claurst:list
+  group_name: system:claurst
+  description: 查看个人编程会话与模型目录
+  created_at: "2023-11-12T12:34:56.789Z"
+  updated_at: "2023-11-12T12:34:56.789Z"
+- id: 192
+  name: 使用Claurst
+  code: system:claurst:connect
+  group_name: system:claurst
+  description: 在服务器上运行 Claurst 命令和工具，仅限超级管理员
+  created_at: "2023-11-12T12:34:56.789Z"
+  updated_at: "2023-11-12T12:34:56.789Z"
